@@ -30,7 +30,6 @@ services:
       - NODE_ENV=production
       - DATA_DIR=/app/data
     volumes:
-      # Ubah sisi kiri sesuai path penyimpanan NAS/lokal Anda:
       - /mnt/nas-pool/Share/PHOTOBOX:/app/data
     restart: unless-stopped
     networks:

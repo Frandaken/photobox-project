@@ -22,6 +22,17 @@ const app = express();
 // Batas ukuran body 50MB untuk dataURL base64 foto resolusi tinggi
 app.use(express.json({ limit: "50mb" }));
 
+// CORS & Preflight handler agar frontend selalu bisa berkomunikasi tanpa kendala origin
+app.use((req, res, next) => {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(200);
+  }
+  next();
+});
+
 /**
  * Konversi dataURL (format "data:image/jpeg;base64,xxxx") jadi Buffer.
  */
@@ -176,7 +187,20 @@ const dataDir = process.env.DATA_DIR || path.join(process.cwd(), "data");
 app.use("/uploads", express.static(dataDir));
 app.use("/uploads", express.static(path.join(dataDir, "uploads")));
 
-const port = process.env.PORT || 3000;
+const port = Number(process.env.PORT) || 5795;
 app.listen(port, "0.0.0.0", () => {
   console.log(`Photobox backend jalan di http://0.0.0.0:${port}`);
 });
+
+// Dual-port listening: jika port utama bukan 3000, buka juga port 3000 sebagai fallback
+// agar komunikasi Nginx tetap berjalan baik Nginx memanggil port 5795 maupun port 3000
+if (port !== 3000) {
+  try {
+    const fallbackServer = app.listen(3000, "0.0.0.0", () => {
+      console.log(`Photobox backend juga aktif di fallback port 3000`);
+    });
+    fallbackServer.on("error", () => {
+      // Abaikan jika port 3000 terpakai
+    });
+  } catch {}
+}

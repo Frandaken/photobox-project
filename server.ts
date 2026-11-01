@@ -23,6 +23,17 @@ async function startServer() {
   // Allow larger payload for base64 image data
   app.use(express.json({ limit: "50mb" }));
 
+  // CORS & Preflight handling
+  app.use((req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
+    if (req.method === "OPTIONS") {
+      return res.sendStatus(200);
+    }
+    next();
+  });
+
   function dataUrlToBuffer(dataUrl: string): Buffer {
     const base64 = dataUrl.split(",")[1];
     return Buffer.from(base64, "base64");
