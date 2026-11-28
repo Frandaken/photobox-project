@@ -4,6 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta http-equiv="content-language" content="id" />
+    <meta name="theme-color" content="#13151F" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Photobox" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+
+    <!-- Distinctive Playful Typography: Bricolage Grotesque + Plus Jakarta Sans -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
 
     <!-- Page Title & Meta Description -->
     <title>Photobox — Bilik Foto Instan &amp; Salinan Digital</title>
@@ -63,23 +79,37 @@
   <body>
     <!-- Initial Semantic Fallback (View-Source Friendly) -->
     <div id="root">
-      <main style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:Georgia,serif;background:#FBF8F1;color:#1E1A16;padding:24px;text-align:center;">
-        <h1 style="font-size:36px;margin:0 0 8px;">Photobox</h1>
-        <p style="font-size:16px;color:#5A5245;max-width:480px;line-height:1.5;margin:0 0 20px;">
-          Bilik foto instan interaktif dengan pilihan strip frame, background kustom, dekorasi stiker, dan salinan digital instan.
+      <main style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:'Plus Jakarta Sans',system-ui,sans-serif;background:#13151F;color:#F7F8FA;padding:24px;text-align:center;">
+        <h1 style="font-family:'Bricolage Grotesque',system-ui,sans-serif;font-size:40px;margin:0 0 10px;letter-spacing:-0.025em;">Photobox</h1>
+        <p style="font-size:16px;color:#A6AEC4;max-width:460px;line-height:1.55;margin:0 0 24px;">
+          Bilik foto instan dengan pilihan strip frame, warna latar seru, stiker lucu, dan salinan digital langsung ke ponselmu.
         </p>
-        <div style="display:inline-block;padding:8px 16px;border:2px solid #1E1A16;border-radius:24px;font-family:sans-serif;font-size:13px;font-weight:bold;letter-spacing:1px;background:#EDE7D9;">
-          MEMUAT BILIK FOTO…
+        <div style="display:inline-block;padding:10px 20px;border-radius:12px;font-size:14px;font-weight:600;background:#FFCA3A;color:#13151F;">
+          Menyiapkan bilik foto…
         </div>
       </main>
     </div>
 
     <noscript>
-      <div style="background:#24201D;color:#FFFDF8;padding:20px;text-align:center;font-family:sans-serif;">
-        <strong>JavaScript Dibutuhkan:</strong> Aktifkan JavaScript di browser Anda untuk menjalankan kamera dan fitur interaktif Photobox.
+      <div style="background:#1C2030;color:#F7F8FA;padding:20px;text-align:center;font-family:sans-serif;">
+        <strong>JavaScript dibutuhkan:</strong> Aktifkan JavaScript di browser untuk menggunakan kamera dan fitur Photobox.
       </div>
     </noscript>
 
     <script type="module" src="/src/main.jsx"></script>
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", function () {
+          fetch("/sw.js", { method: "HEAD" })
+            .then(function (res) {
+              var ct = res.headers.get("content-type") || "";
+              if (res.ok && ct.indexOf("javascript") !== -1) {
+                return navigator.serviceWorker.register("/sw.js", { scope: "/" });
+              }
+            })
+            .catch(function () {});
+        });
+      }
+    </script>
   </body>
 </html>

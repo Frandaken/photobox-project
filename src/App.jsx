@@ -8,6 +8,7 @@ import StickerOverlay from "./components/StickerOverlay.jsx";
 import DigitalCopy from "./components/DigitalCopy.jsx";
 import Done from "./components/Done.jsx";
 import AdminLockButton from "./components/AdminLockButton.jsx";
+import OfflineIndicator from "./components/OfflineIndicator.jsx";
 
 const AdminPanel = React.lazy(() => import("./components/AdminPanel.jsx"));
 
@@ -125,6 +126,9 @@ export default function App() {
             requiredShots={selectedLayout?.requiredShots ?? 1}
             layout={selectedLayout}
             background={selectedBackground}
+            onAddPhotos={(newPhotos) =>
+              setRawPhotos((prev) => [...prev, ...newPhotos])
+            }
             onConfirm={(photos) => {
               setChosenPhotos(photos);
               setScreen("stickers");
@@ -193,13 +197,14 @@ export default function App() {
               style={{
                 position: "fixed",
                 inset: 0,
-                background: "rgba(30, 26, 22, 0.85)",
+                background: "rgba(19, 21, 31, 0.88)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                color: "#FFFDF8",
-                fontFamily: "Georgia, serif",
-                fontSize: 16,
+                color: "#F7F8FA",
+                fontFamily: "var(--font-body)",
+                fontSize: 15,
+                fontWeight: 600,
                 zIndex: 9999,
               }}
             >
@@ -212,6 +217,8 @@ export default function App() {
       ) : (
         <AdminLockButton onUnlock={setAdminToken} />
       )}
+
+      <OfflineIndicator />
     </>
   );
 }

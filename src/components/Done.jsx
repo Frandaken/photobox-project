@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
+import { IconCheck, IconCopy, IconPrinter } from "./BoothIcons.jsx";
 
 /**
  * Done
- * Halaman konfirmasi akhir + opsi cetak.
- * Menampilkan QR Code langsung untuk scan Nextcloud view-only share link.
- * Dilengkapi timer otomatis kembali ke idle screen saat selesai berfoto.
+ * Layar akhir setelah foto tersimpan: cetak fisik, pindai QR, atau mulai sesi baru.
  */
-export default function Done({ finalDataUrl, shareUrl, sessionName, onPrint, onFinish }) {
+export default function Done({
+  finalDataUrl,
+  shareUrl,
+  sessionName,
+  onPrint,
+  onFinish,
+}) {
   const [countdown, setCountdown] = useState(30);
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -17,7 +22,7 @@ export default function Done({ finalDataUrl, shareUrl, sessionName, onPrint, onF
       QRCode.toDataURL(shareUrl, {
         width: 180,
         margin: 2,
-        color: { dark: "#1E1A16", light: "#FFFFFF" },
+        color: { dark: "#13151F", light: "#FFFFFF" },
       })
         .then((url) => setQrCodeDataUrl(url))
         .catch((err) => console.warn("Gagal membuat QR Code di Done:", err));
@@ -49,63 +54,81 @@ export default function Done({ finalDataUrl, shareUrl, sessionName, onPrint, onF
 
   return (
     <>
-      <div style={styles.wrap} className="screen-fade no-print">
-        <div style={styles.check} className="pop-badge">✓</div>
-        <h2 style={styles.title}>Hasil Foto Tersimpan!</h2>
-        <p style={styles.desc}>
-          Terima kasih sudah berfoto di Photobox 🎉<br />
-          Foto siap dicetak fisik atau disimpan ke ponselmu.
-        </p>
+      <main className="booth-screen no-print" style={styles.wrap}>
+        <div style={styles.card}>
+          <div style={styles.checkBadge} className="pop-badge">
+            <IconCheck size={28} />
+          </div>
 
-        {/* QR Code Nextcloud */}
-        {shareUrl && (
-          <div style={styles.qrCard} className="pop-badge">
-            <div style={{ display: "flex", gap: 6, justifyContent: "center", flexWrap: "wrap", marginBottom: 6 }}>
-              <span style={styles.qrBadge}>📱 PINDAI KE PONSEL</span>
-              {sessionName && <span style={styles.sessionBadge}>📁 {sessionName}</span>}
-            </div>
-            <p style={styles.qrPrompt}>Arahkan kamera HP ke QR Code ini:</p>
-            {qrCodeDataUrl && (
-              <img
-                src={qrCodeDataUrl}
-                alt="QR Code Nextcloud"
-                style={styles.qrImg}
-              />
-            )}
-            <div style={styles.linkRow}>
+          <h1 className="booth-heading" style={styles.title}>
+            Fotomu sudah tersimpan!
+          </h1>
+          <p style={styles.desc}>
+            Langsung cetak sekarang atau pindai QR di bawah untuk simpan ke ponselmu.
+          </p>
+
+          {shareUrl && (
+            <div style={styles.qrBlock}>
+              {sessionName && (
+                <span style={styles.sessionText}>{sessionName}</span>
+              )}
+              {qrCodeDataUrl && (
+                <div style={styles.qrPaper}>
+                  <img
+                    src={qrCodeDataUrl}
+                    alt="QR Code salinan foto"
+                    style={styles.qrImg}
+                  />
+                </div>
+              )}
               <button
-                style={{ ...styles.copyBtn, ...(copied ? styles.copyBtnSuccess : {}) }}
+                type="button"
+                className="booth-btn-secondary"
+                style={{
+                  ...styles.copyBtn,
+                  ...(copied ? styles.copyBtnDone : {}),
+                }}
                 onClick={handleCopy}
-                className="btn-interactive"
               >
-                {copied ? "✓ Tautan Tersalin!" : "📋 Salin Tautan Nextcloud"}
+                {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+                <span>{copied ? "Tautan tersalin" : "Salin tautan"}</span>
               </button>
             </div>
+          )}
+
+          <div style={styles.actionStack}>
+            <button
+              type="button"
+              className="booth-btn-primary"
+              style={{ width: "100%" }}
+              onClick={onPrint}
+              disabled={!finalDataUrl}
+            >
+              <IconPrinter size={18} />
+              <span>Cetak sekarang</span>
+            </button>
+            <button
+              type="button"
+              className="booth-btn-secondary"
+              style={{ width: "100%" }}
+              onClick={onFinish}
+            >
+              Mulai sesi baru
+            </button>
           </div>
-        )}
 
-        <div style={styles.actionRow}>
-          <button
-            style={styles.btnPrimary}
-            onClick={onPrint}
-            disabled={!finalDataUrl}
-            className="btn-interactive"
-          >
-            🖨 Cetak Sekarang
-          </button>
-          <button
-            style={styles.btnSecondary}
-            onClick={onFinish}
-            className="btn-interactive"
-          >
-            Selesai — Kembali ke Awal ({countdown}d)
-          </button>
+          <p style={styles.resetHint} className="tabular-nums">
+            Kembali ke layar awal otomatis dalam {countdown} detik
+          </p>
         </div>
-      </div>
+      </main>
 
-      {/* Hanya dirender ke kertas saat print (disembunyikan di layar biasa) */}
       {finalDataUrl && (
-        <img src={finalDataUrl} alt="Hasil cetak photobox" className="print-area" />
+        <img
+          src={finalDataUrl}
+          alt="Hasil cetak photobox"
+          className="print-area"
+        />
       )}
     </>
   );
@@ -113,143 +136,90 @@ export default function Done({ finalDataUrl, shareUrl, sessionName, onPrint, onF
 
 const styles = {
   wrap: {
-    minHeight: "100vh",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: "28px 20px",
+  },
+  card: {
+    width: "100%",
+    maxWidth: 460,
+    background: "var(--booth-surface)",
+    border: "1px solid var(--booth-border)",
+    borderRadius: 22,
+    padding: "32px 24px 26px",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
-    justifyContent: "center",
     textAlign: "center",
-    padding: "20px 16px",
-    background: "#FFFDF8",
-    fontFamily: "'Courier New', ui-monospace, monospace",
-    color: "#1E1A16",
-    maxWidth: 480,
-    margin: "0 auto",
-    boxSizing: "border-box",
   },
-  check: {
+  checkBadge: {
     width: 60,
     height: 60,
     borderRadius: "50%",
-    background: "#3E7C6B",
-    color: "#fff",
+    background: "rgba(52, 211, 153, 0.16)",
+    color: "var(--booth-mint)",
+    border: "1.5px solid rgba(52, 211, 153, 0.45)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    fontSize: 28,
-    marginBottom: 12,
-    boxShadow: "0 4px 14px rgba(62,124,107,0.3)",
+    marginBottom: 16,
   },
   title: {
-    fontFamily: "Georgia, serif",
-    fontSize: "clamp(20px, 4vw, 24px)",
-    margin: "0 0 6px",
+    fontSize: "clamp(24px, 4vw, 30px)",
+    marginBottom: 8,
   },
   desc: {
-    fontSize: 12,
-    color: "#6D6457",
-    lineHeight: 1.5,
-    marginBottom: 16,
-    margin: "0 0 16px",
+    margin: "0 0 22px",
+    fontSize: 15,
+    color: "var(--booth-muted)",
+    lineHeight: 1.55,
+    maxWidth: "34ch",
   },
-  qrCard: {
-    background: "#fff",
-    border: "2px solid #1E1A16",
-    borderRadius: 12,
-    padding: "12px 16px",
-    marginBottom: 16,
+  qrBlock: {
     width: "100%",
-    boxShadow: "0 6px 16px rgba(0,0,0,0.06)",
+    padding: "16px",
+    borderRadius: 16,
+    background: "var(--booth-canvas)",
+    border: "1px solid var(--booth-border)",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
+    gap: 12,
+    marginBottom: 20,
   },
-  qrBadge: {
-    background: "#3E7C6B",
-    color: "#fff",
-    fontSize: 9,
-    fontWeight: "bold",
-    letterSpacing: 1,
-    padding: "2px 8px",
-    borderRadius: 8,
+  sessionText: {
+    fontSize: 13,
+    fontWeight: 600,
+    color: "var(--booth-muted)",
   },
-  sessionBadge: {
-    background: "#EDE7D9",
-    color: "#1E1A16",
-    border: "1px solid #1E1A16",
-    fontSize: 9,
-    fontWeight: "bold",
-    letterSpacing: 0.5,
-    padding: "2px 8px",
-    borderRadius: 8,
-  },
-  qrPrompt: {
-    fontSize: 11,
-    color: "#6D6457",
-    margin: "0 0 8px",
+  qrPaper: {
+    padding: 8,
+    borderRadius: 10,
+    background: "#FFFFFF",
   },
   qrImg: {
-    width: 150,
-    height: 150,
-    border: "1.5px solid #1E1A16",
-    borderRadius: 8,
-    padding: 6,
-    background: "#fff",
-    marginBottom: 8,
-  },
-  linkRow: {
-    display: "flex",
-    justifyContent: "center",
-    width: "100%",
+    width: 156,
+    height: 156,
+    display: "block",
   },
   copyBtn: {
-    background: "#EDE7D9",
-    color: "#1E1A16",
-    border: "1px solid #1E1A16",
-    borderRadius: 6,
-    padding: "6px 12px",
-    fontFamily: "inherit",
-    fontSize: 10,
-    fontWeight: "bold",
-    cursor: "pointer",
+    minHeight: 40,
+    padding: "0 16px",
+    fontSize: 13,
   },
-  copyBtnSuccess: {
-    background: "#3E7C6B",
-    color: "#fff",
-    borderColor: "#3E7C6B",
+  copyBtnDone: {
+    borderColor: "var(--booth-mint)",
+    color: "var(--booth-mint)",
   },
-  actionRow: {
+  actionStack: {
     width: "100%",
     display: "flex",
     flexDirection: "column",
-    gap: 8,
+    gap: 10,
   },
-  btnPrimary: {
-    width: "100%",
-    background: "#D8482E",
-    color: "#fff",
-    border: "none",
-    borderRadius: 10,
-    padding: 14,
-    fontFamily: "inherit",
-    fontWeight: "bold",
+  resetHint: {
+    margin: "16px 0 0",
     fontSize: 13,
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
-    cursor: "pointer",
-    boxShadow: "0 4px 12px rgba(216,72,46,0.2)",
-  },
-  btnSecondary: {
-    width: "100%",
-    background: "transparent",
-    color: "#1E1A16",
-    border: "2px solid #1E1A16",
-    borderRadius: 10,
-    padding: 12,
-    fontFamily: "inherit",
-    fontWeight: "bold",
-    fontSize: 12,
-    textTransform: "uppercase",
-    cursor: "pointer",
+    color: "var(--booth-muted)",
   },
 };

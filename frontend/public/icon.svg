@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Photobox Icon">
+  <rect width="512" height="512" rx="112" fill="#13151F" />
+  <rect x="18" y="18" width="476" height="476" rx="96" fill="none" stroke="#2D334A" stroke-width="8" />
+  <!-- Viewfinder top bump -->
+  <path d="M188 158 C196 130 212 122 232 122 L280 122 C300 122 316 130 324 158 Z" fill="#F7F8FA" />
+  <!-- Camera body -->
+  <rect x="92" y="156" width="328" height="232" rx="44" fill="#F7F8FA" />
+  <!-- Shutter / record coral dot -->
+  <circle cx="364" cy="206" r="18" fill="#FF5D8F" />
+  <!-- Lens outer ring -->
+  <circle cx="256" cy="272" r="80" fill="#13151F" />
+  <!-- Flash Marigold lens ring -->
+  <circle cx="256" cy="272" r="58" fill="#FFCA3A" />
+  <!-- Lens inner glass -->
+  <circle cx="256" cy="272" r="30" fill="#13151F" />
+  <!-- Lens highlight glint -->
+  <circle cx="272" cy="256" r="10" fill="#F7F8FA" />
+</svg>

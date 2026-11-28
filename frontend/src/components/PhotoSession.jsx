@@ -1,4 +1,12 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
+import BoothTopbar from "./BoothTopbar.jsx";
+import {
+  IconCamera,
+  IconClose,
+  IconFlipCamera,
+  IconImagePlus,
+  IconUpload,
+} from "./BoothIcons.jsx";
 
 /**
  * Sound synthesis helper using Web Audio API (zero external assets, works offline).
@@ -30,18 +38,17 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
   const streamRef = useRef(null);
   const timerIntervalRef = useRef(null);
 
-  const [photos, setPhotos] = useState([]); // array of dataURL
+  const [photos, setPhotos] = useState([]);
   const [facingMode, setFacingMode] = useState("user");
   const [hasMultipleCams, setHasMultipleCams] = useState(false);
   const [error, setError] = useState(null);
   const [ready, setReady] = useState(false);
   const [flash, setFlash] = useState(false);
 
-  // Timer configuration: 0 (Off), 3 (3 detik), 5 (5 detik), 10 (10 detik)
+  // Timer configuration: 0 (Mati), 3, 5, 10 detik
   const [timerDuration, setTimerDuration] = useState(0);
-  const [countdown, setCountdown] = useState(null); // null = not counting down, number = remaining seconds
+  const [countdown, setCountdown] = useState(null);
 
-  // Cek apakah device punya lebih dari 1 kamera
   useEffect(() => {
     if (navigator.mediaDevices?.enumerateDevices) {
       navigator.mediaDevices
@@ -80,17 +87,13 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
       if (isHttpInsecure || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setError(
           isHttpInsecure
-            ? `Browser memblokir izin kamera karena situs diakses lewat protokol HTTP IP (${window.location.origin}). Browser mewajibkan HTTPS atau Localhost.`
-            : "Fitur kamera tidak didukung atau dibatasi pada browser/konteks saat ini."
+            ? `Browser memblokir kamera karena halaman dibuka lewat HTTP (${window.location.origin}). Gunakan HTTPS, localhost, atau aktifkan izin origin di Chrome.`
+            : "Browser ini belum mendukung akses kamera langsung. Kamu tetap bisa unggah foto dari perangkat."
         );
         return;
       }
 
       try {
-        // Coba dapatkan stream kamera dengan fallback bertingkat:
-        // Tier 1: HD + facingMode
-        // Tier 2: Tanpa facingMode (wajib untuk USB webcam & capture card DSLR di PC)
-        // Tier 3: Constraint video dasar (paling kompatibel)
         const attempts = [
           {
             video: {
@@ -161,27 +164,27 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
         if (isNotAllowed) {
           setError(
             isHttpInsecure
-              ? `Browser memblokir izin kamera karena diakses via HTTP IP (${window.location.origin}). Browser mewajibkan HTTPS atau Localhost.`
-              : "Akses kamera belum diizinkan. Silakan klik ikon gembok / kamera di address bar browser untuk memberi izin kamera."
+              ? `Browser memblokir kamera karena dibuka lewat HTTP (${window.location.origin}). Buka via HTTPS atau aktifkan flag browser di bawah.`
+              : "Izin kamera masih diblokir. Klik ikon gembok di address bar browser lalu izinkan kamera, kemudian coba lagi."
           );
         } else if (
           err?.name === "NotFoundError" ||
           err?.name === "DevicesNotFoundError"
         ) {
           setError(
-            "Perangkat kamera tidak ditemukan. Pastikan webcam atau kamera USB sudah terhubung ke PC."
+            "Kamera tidak terdeteksi. Sambungkan webcam atau kamera USB ke perangkat lalu coba lagi."
           );
         } else if (
           err?.name === "NotReadableError" ||
           err?.name === "TrackStartError"
         ) {
           setError(
-            "Kamera sedang dipakai aplikasi lain (seperti OBS, Zoom, atau tab browser lain). Tutup aplikasi tersebut lalu coba lagi."
+            "Kamera sedang dipakai aplikasi lain (OBS, Zoom, atau tab lain). Tutup aplikasi tersebut lalu coba lagi."
           );
         } else {
           setError(
-            `Kamera tidak dapat dibuka (${err?.name || "Error"}: ${
-              err?.message || "Periksa izin perangkat"
+            `Kamera gagal dibuka (${err?.name || "Error"}: ${
+              err?.message || "periksa koneksi perangkat"
             }).`
           );
         }
@@ -198,63 +201,54 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
     };
   }, [facingMode, startCamera, stopCurrentStream]);
 
-  // Eksekusi jepret foto fisik ke canvas
-  const executeCapture = () => {
-    playBeep(900, 0.15);
+  const handleCapture = useCallback(() => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas) return;
+    if (!video || !canvas || !ready) return;
 
-    const w = video.videoWidth || 640;
-    const h = video.videoHeight || 480;
+    playBeep(880, 0.12);
 
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 960;
+
     const ctx = canvas.getContext("2d");
-
     ctx.save();
     if (facingMode === "user") {
-      ctx.translate(w, 0);
+      ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
     }
-    ctx.drawImage(video, 0, 0, w, h);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     ctx.restore();
 
     const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
     setPhotos((prev) => [...prev, dataUrl]);
 
-    // Flash animasi
     setFlash(true);
     setTimeout(() => setFlash(false), 160);
-  };
+  }, [ready, facingMode]);
 
-  // Trigger tombol jepret: baik langsung maupun via timer countdown
   const handleShutterClick = () => {
     if (!ready || countdown !== null) return;
 
     if (timerDuration === 0) {
-      // Tanpa timer: langsung jepret
-      executeCapture();
+      handleCapture();
       return;
     }
 
-    // Dengan timer: mulai countdown 3d, 5d, atau 10d
-    let currentSec = timerDuration;
-    setCountdown(currentSec);
+    let remaining = timerDuration;
+    setCountdown(remaining);
     playBeep(520, 0.08);
 
-    if (timerIntervalRef.current) clearInterval(timerIntervalRef.current);
-
     timerIntervalRef.current = setInterval(() => {
-      currentSec -= 1;
-      if (currentSec <= 0) {
+      remaining -= 1;
+      if (remaining > 0) {
+        setCountdown(remaining);
+        playBeep(520, 0.08);
+      } else {
         clearInterval(timerIntervalRef.current);
         timerIntervalRef.current = null;
         setCountdown(null);
-        executeCapture();
-      } else {
-        setCountdown(currentSec);
-        playBeep(currentSec === 1 ? 750 : 520, 0.08);
+        handleCapture();
       }
     }, 1000);
   };
@@ -267,7 +261,6 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
     setCountdown(null);
   };
 
-  // Tambahkan foto dari unggahan file pengguna
   const handleFileUpload = (e) => {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
@@ -286,7 +279,6 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
     e.target.value = "";
   };
 
-  // Buat foto demo berkualitas untuk pengujian saat kamera diblokir
   const handleAddDemoPhoto = () => {
     playBeep(700, 0.1);
     const canvas = document.createElement("canvas");
@@ -296,10 +288,10 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
 
     const count = photos.length;
     const palettes = [
-      { bg1: "#FFDFBA", bg2: "#FFB3BA", accent: "#BAE1FF", label: "Pose Keren 😎", emoji: "✨" },
-      { bg1: "#BAFFC9", bg2: "#BAE1FF", accent: "#FFFFBA", label: "Senyum Manis 😊", emoji: "💖" },
-      { bg1: "#FFFFBA", bg2: "#FFDFBA", accent: "#FFB3BA", label: "Gaya Bebas ✌️", emoji: "🎉" },
-      { bg1: "#E8D7F1", bg2: "#D3BCC0", accent: "#A1C6EA", label: "Vintage Vibes 📷", emoji: "🌟" },
+      { bg1: "#FFCA3A", bg2: "#FF5D8F", label: "Pose Bebas" },
+      { bg1: "#38BDF8", bg2: "#818CF8", label: "Senyum Santai" },
+      { bg1: "#34D399", bg2: "#FFCA3A", label: "Gaya Seru" },
+      { bg1: "#F472B6", bg2: "#FB923C", label: "Momen Bareng" },
     ];
     const theme = palettes[count % palettes.length];
 
@@ -309,27 +301,19 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 960, 720);
 
-    ctx.strokeStyle = "#1E1A16";
-    ctx.lineWidth = 14;
-    ctx.strokeRect(20, 20, 920, 680);
-
-    ctx.fillStyle = "#1E1A16";
+    ctx.fillStyle = "#13151F";
     ctx.beginPath();
-    ctx.arc(480, 310, 110, 0, Math.PI * 2);
+    ctx.arc(480, 300, 110, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.beginPath();
     ctx.ellipse(480, 560, 220, 160, 0, 0, Math.PI);
     ctx.fill();
 
-    ctx.font = "72px sans-serif";
+    ctx.font = "700 34px 'Plus Jakarta Sans', sans-serif";
+    ctx.fillStyle = "#F7F8FA";
     ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(theme.emoji, 480, 315);
-
-    ctx.font = "bold 36px 'Courier New', monospace";
-    ctx.fillStyle = "#1E1A16";
-    ctx.fillText(`Photobox #${count + 1} · ${theme.label}`, 480, 650);
+    ctx.fillText(`Jepretan #${count + 1} - ${theme.label}`, 480, 650);
 
     const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
     setPhotos((prev) => [...prev, dataUrl]);
@@ -347,407 +331,376 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
   };
 
   const canFinish = photos.length >= requiredShots;
+  const remainingNeeded = Math.max(requiredShots - photos.length, 0);
+
+  const showHttpHint =
+    typeof window !== "undefined" &&
+    !window.isSecureContext &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1";
 
   return (
-    <div style={styles.wrap} className="screen-fade">
-      {/* Topbar */}
-      <div style={styles.topbar}>
-        {onBack && (
-          <button style={styles.backBtn} onClick={onBack} className="btn-interactive">
-            ‹ Kembali
+    <div className="booth-screen">
+      <BoothTopbar
+        currentStep={3}
+        onBack={onBack}
+        rightSlot={
+          <button
+            type="button"
+            className="booth-btn-secondary"
+            style={styles.topUploadBtn}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <IconUpload size={16} />
+            <span>Unggah</span>
           </button>
-        )}
-        <span style={styles.stepLabel}>Sesi Foto</span>
-        <button
-          style={styles.uploadAltBtn}
-          onClick={() => fileInputRef.current?.click()}
-          title="Unggah foto langsung dari galeri / file"
-          className="btn-interactive"
-        >
-          📁 Unggah File
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          style={{ display: "none" }}
-          onChange={handleFileUpload}
-        />
-      </div>
+        }
+      />
 
-      <div style={styles.content}>
-        {/* Header & Timer Controls */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: "none" }}
+        onChange={handleFileUpload}
+      />
+
+      <main className="booth-stage">
+        {/* Header & Segmented Timer Control */}
         <div style={styles.headerRow}>
           <div>
-            <h2 style={styles.title}>Ambil Fotomu</h2>
-            <p style={styles.subtext}>
+            <h1 className="booth-heading" style={styles.title}>
+              Ayo jepret!
+            </h1>
+            <p className="booth-subcopy" style={{ marginTop: 4 }}>
               {countdown !== null
-                ? `Bersiap dalam ${countdown} detik... 📸`
-                : timerDuration > 0
-                ? `⏱ Timer ${timerDuration} detik aktif`
-                : "⏱ Tanpa timer — jepret sepuasnya"}
+                ? `Tahan pose, jepret dalam ${countdown} detik…`
+                : `Ambil minimal ${requiredShots} foto. Bebas jepret lebih banyak buat cadangan.`}
             </p>
           </div>
 
-          {/* Opsi Timer: Off, 3d, 5d, 10d */}
-          <div style={styles.timerPicker}>
-            <span style={styles.timerLabel}>Timer:</span>
-            {[
-              { val: 0, label: "Off" },
-              { val: 3, label: "3d" },
-              { val: 5, label: "5d" },
-              { val: 10, label: "10d" },
-            ].map((opt) => (
-              <button
-                key={opt.val}
-                style={{
-                  ...styles.timerBtn,
-                  ...(timerDuration === opt.val ? styles.timerBtnActive : {}),
-                }}
-                onClick={() => setTimerDuration(opt.val)}
-                className="btn-interactive"
-                disabled={countdown !== null}
-              >
-                {opt.label}
-              </button>
-            ))}
+          <div style={styles.timerGroup} role="group" aria-label="Pilih timer kamera">
+            <span style={styles.timerLabel}>Timer</span>
+            <div style={styles.timerSegmented}>
+              {[
+                { val: 0, label: "Mati" },
+                { val: 3, label: "3 dtk" },
+                { val: 5, label: "5 dtk" },
+                { val: 10, label: "10 dtk" },
+              ].map((opt) => {
+                const active = timerDuration === opt.val;
+                return (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    style={{
+                      ...styles.timerBtn,
+                      ...(active ? styles.timerBtnActive : {}),
+                    }}
+                    onClick={() => setTimerDuration(opt.val)}
+                    disabled={countdown !== null}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
-        {/* --- Viewfinder Kamera / Fallback Box --- */}
-        <div style={styles.camWrap}>
-          {error ? (
-            <div style={styles.errorFallbackContainer}>
-              <div style={styles.fallbackIcon}>📷</div>
-              <h3 style={styles.fallbackTitle}>Akses Kamera Terkendala</h3>
-              <p style={styles.fallbackDesc}>{error}</p>
-
-              {typeof window !== "undefined" &&
-                !window.isSecureContext &&
-                window.location.hostname !== "localhost" &&
-                window.location.hostname !== "127.0.0.1" && (
-                  <div style={styles.httpHintBox}>
-                    <div style={{ fontWeight: "bold", marginBottom: 6, color: "#D8482E", fontSize: 12 }}>
-                      💡 Cara Mengaktifkan Kamera di Chrome / Edge Kios (Jaringan Lokal):
-                    </div>
-                    <div style={{ fontSize: 11, color: "#5A5245", lineHeight: 1.5, textAlign: "left" }}>
-                      1. Buka tab baru di browser kios, ketik:
-                      <div style={{ margin: "4px 0", background: "#EDE7D9", padding: "4px 8px", borderRadius: 4, fontFamily: "monospace", fontSize: 10, wordBreak: "break-all" }}>
-                        chrome://flags/#unsafely-treat-insecure-origin-as-secure
-                      </div>
-                      2. Ubah dropdown menjadi <b>Enabled</b>.<br />
-                      3. Masukkan alamat IP kios ini: <b>{window.location.origin}</b><br />
-                      4. Klik tombol <b>Relaunch</b> di pojok bawah. Kamera akan langsung diizinkan!
-                    </div>
+        <div className="booth-photo-layout">
+          {/* Left / Main Column: Viewfinder & Shutter Deck */}
+          <div style={styles.cameraCol}>
+            <div style={styles.camWrap}>
+              {error ? (
+                <div style={styles.errorContainer}>
+                  <div style={styles.errorIconWrap}>
+                    <IconCamera size={28} />
                   </div>
+                  <h2 className="booth-heading" style={styles.errorTitle}>
+                    Kamera belum aktif
+                  </h2>
+                  <p style={styles.errorDesc}>{error}</p>
+
+                  {showHttpHint && (
+                    <div style={styles.httpHintBox}>
+                      <div style={styles.httpHintTitle}>
+                        Cara aktifkan kamera di Chrome atau Edge jaringan lokal
+                      </div>
+                      <ol style={styles.httpHintList}>
+                        <li>
+                          Buka tab baru lalu ketik:
+                          <code style={styles.codeBlock}>
+                            chrome://flags/#unsafely-treat-insecure-origin-as-secure
+                          </code>
+                        </li>
+                        <li>
+                          Ubah status ke <strong>Enabled</strong> dan masukkan{" "}
+                          <strong>{window.location.origin}</strong>
+                        </li>
+                        <li>
+                          Klik <strong>Relaunch</strong> di kanan bawah browser.
+                        </li>
+                      </ol>
+                    </div>
+                  )}
+
+                  <div style={styles.errorActions}>
+                    <button
+                      type="button"
+                      className="booth-btn-primary"
+                      onClick={() => startCamera(facingMode)}
+                    >
+                      Coba nyalakan kamera
+                    </button>
+                    <button
+                      type="button"
+                      className="booth-btn-secondary"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <IconUpload size={16} />
+                      <span>Unggah dari perangkat</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="booth-btn-secondary"
+                      onClick={handleAddDemoPhoto}
+                    >
+                      <IconImagePlus size={16} />
+                      <span>Tambah foto contoh</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <video
+                    ref={videoRef}
+                    style={{
+                      ...styles.video,
+                      transform: facingMode === "user" ? "scaleX(-1)" : "none",
+                    }}
+                    playsInline
+                    muted
+                  />
+
+                  {flash && <div style={styles.flashOverlay} />}
+
+                  {countdown !== null && (
+                    <div style={styles.countdownOverlay}>
+                      <div style={styles.countdownNum} className="tabular-nums">
+                        {countdown}
+                      </div>
+                      <span style={styles.countdownTip}>Tahan pose!</span>
+                      <button
+                        type="button"
+                        className="booth-btn-secondary"
+                        style={styles.cancelTimerBtn}
+                        onClick={handleCancelCountdown}
+                      >
+                        Batalkan timer
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Minimal live scrim bar */}
+                  <div style={styles.hudBar}>
+                    {ready && <span style={styles.liveText}>Kamera aktif</span>}
+                    <span style={styles.counterText} className="tabular-nums">
+                      {photos.length} / {requiredShots} foto
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <canvas ref={canvasRef} style={{ display: "none" }} />
+
+            {/* Tactile Shutter Controls */}
+            {!error && (
+              <div style={styles.shutterDeck}>
+                {hasMultipleCams ? (
+                  <button
+                    type="button"
+                    className="booth-btn-secondary"
+                    style={styles.sideControlBtn}
+                    onClick={handleFlip}
+                    aria-label="Tukar kamera depan dan belakang"
+                    title="Tukar kamera"
+                  >
+                    <IconFlipCamera size={20} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="booth-btn-secondary"
+                    style={styles.sideControlBtn}
+                    onClick={handleAddDemoPhoto}
+                    aria-label="Tambah foto contoh"
+                    title="Tambah foto contoh"
+                  >
+                    <IconImagePlus size={20} />
+                  </button>
                 )}
 
-              <div style={styles.fallbackActions}>
                 <button
-                  style={styles.btnPrimarySmall}
-                  onClick={() => startCamera(facingMode)}
+                  type="button"
+                  style={{
+                    ...styles.shutterOuter,
+                    ...(ready ? {} : styles.shutterDisabled),
+                    ...(countdown !== null ? styles.shutterCounting : {}),
+                  }}
+                  onClick={handleShutterClick}
+                  disabled={!ready || countdown !== null}
+                  aria-label="Ambil foto"
                   className="btn-interactive"
                 >
-                  🔄 Coba Izinkan Kamera
+                  <span style={styles.shutterInner} className="tabular-nums">
+                    {countdown !== null
+                      ? countdown
+                      : timerDuration > 0
+                      ? `${timerDuration}d`
+                      : ""}
+                  </span>
                 </button>
+
                 <button
-                  style={styles.btnSecondarySmall}
+                  type="button"
+                  className="booth-btn-secondary"
+                  style={styles.sideControlBtn}
                   onClick={() => fileInputRef.current?.click()}
-                  className="btn-interactive"
+                  aria-label="Unggah foto dari perangkat"
+                  title="Unggah foto"
                 >
-                  📁 Unggah Foto dari Perangkat
-                </button>
-                <button
-                  style={styles.btnOutlineSmall}
-                  onClick={handleAddDemoPhoto}
-                  className="btn-interactive"
-                >
-                  ✨ Ambil Jepretan Demo (+1)
+                  <IconUpload size={20} />
                 </button>
               </div>
+            )}
+          </div>
+
+          {/* Right / Bottom Column: Shot Reel & Next Action */}
+          <aside style={styles.reelPanel}>
+            <div style={styles.reelHeader}>
+              <h2 style={styles.reelTitle}>Hasil jepretan</h2>
+              <span style={styles.reelCount} className="tabular-nums">
+                {photos.length} tersimpan
+              </span>
             </div>
-          ) : (
-            <>
-              <video
-                ref={videoRef}
-                style={{
-                  ...styles.video,
-                  transform: facingMode === "user" ? "scaleX(-1)" : "none",
-                }}
-                playsInline
-                muted
-              />
 
-              {/* Flash Animasi Putih */}
-              {flash && <div style={styles.flashOverlay} />}
-
-              {/* Animated Countdown Overlay */}
-              {countdown !== null && (
-                <div style={styles.countdownOverlay}>
-                  <div style={styles.countdownBox} className="pop-badge">
-                    <span style={styles.countdownNum}>{countdown}</span>
-                    <span style={styles.countdownTip}>BERSIAPLAH! ✨</span>
-                  </div>
-                  <button
-                    style={styles.cancelCountdownBtn}
-                    onClick={handleCancelCountdown}
-                    className="btn-interactive"
-                  >
-                    ✕ Batalkan Timer
-                  </button>
-                </div>
-              )}
-
-              <span style={styles.liveBadge}>
-                <i style={styles.liveDot} /> LIVE
-              </span>
-              <span style={styles.countBadge}>
-                {photos.length} foto diambil · perlu min. {requiredShots}
-              </span>
-            </>
-          )}
-        </div>
-
-        <canvas ref={canvasRef} style={{ display: "none" }} />
-
-        {/* --- Shutter Controls Bar --- */}
-        {!error && (
-          <div style={styles.shutterRow}>
-            {hasMultipleCams ? (
-              <button
-                style={styles.sideControlBtn}
-                onClick={handleFlip}
-                title="Ganti kamera"
-                className="btn-interactive"
-              >
-                ⟲
-              </button>
+            {photos.length === 0 ? (
+              <div style={styles.emptyReel}>
+                Belum ada foto. Tekan tombol kuning untuk mulai jepret atau
+                unggah foto dari perangkatmu.
+              </div>
             ) : (
-              <button
-                style={styles.sideControlBtn}
-                onClick={handleAddDemoPhoto}
-                title="Tambah pose demo untuk simulasi cepat"
-                className="btn-interactive"
-              >
-                ✨
-              </button>
-            )}
-
-            {/* Shutter Button */}
-            <button
-              style={{
-                ...styles.shutterBtn,
-                ...(ready ? {} : styles.shutterDisabled),
-                ...(countdown !== null ? styles.shutterCounting : {}),
-              }}
-              onClick={handleShutterClick}
-              disabled={!ready || countdown !== null}
-              aria-label="Ambil foto"
-              title={
-                timerDuration > 0
-                  ? `Jepret dengan timer ${timerDuration} detik`
-                  : "Ambil foto sekarang"
-              }
-              className="btn-interactive"
-            >
-              {countdown !== null ? (
-                <span style={styles.shutterCountdownText}>{countdown}</span>
-              ) : timerDuration > 0 ? (
-                <span style={styles.shutterTimerBadge}>{timerDuration}s</span>
-              ) : null}
-            </button>
-
-            <button
-              style={styles.sideControlBtn}
-              onClick={() => fileInputRef.current?.click()}
-              title="Unggah foto dari file/galeri"
-              className="btn-interactive"
-            >
-              📁
-            </button>
-          </div>
-        )}
-
-        {/* --- Thumbnails Strip --- */}
-        <div style={styles.thumbArea}>
-          <div style={styles.thumbHeader}>
-            <span style={styles.thumbLabel}>
-              Hasil jepretan ({photos.length}) — geser ke kanan
-            </span>
-            {error && (
-              <button
-                style={styles.inlineDemoBtn}
-                onClick={handleAddDemoPhoto}
-                className="btn-interactive"
-              >
-                + Tambah Pose Demo
-              </button>
-            )}
-          </div>
-
-          <div style={styles.thumbStrip}>
-            {photos.map((src, i) => (
-              <div key={i} style={styles.thumbItem} className="card-interactive">
-                <img
-                  src={src}
-                  alt={`Jepretan ${i + 1}`}
-                  style={styles.thumbImg}
-                />
-                <button
-                  style={styles.thumbDelete}
-                  onClick={() => handleDelete(i)}
-                  aria-label="Hapus foto"
-                >
-                  ✕
-                </button>
-                <span style={styles.thumbNum}>#{i + 1}</span>
-              </div>
-            ))}
-            {photos.length === 0 && (
-              <div style={styles.emptyThumbHint}>
-                Belum ada foto — tekan tombol bulat untuk jepret atau unggah foto ✨
+              <div style={styles.thumbGrid}>
+                {photos.map((src, i) => (
+                  <div key={i} style={styles.thumbItem}>
+                    <img
+                      src={src}
+                      alt={`Jepretan ${i + 1}`}
+                      style={styles.thumbImg}
+                    />
+                    <button
+                      type="button"
+                      style={styles.thumbDelete}
+                      onClick={() => handleDelete(i)}
+                      aria-label={`Hapus foto ${i + 1}`}
+                    >
+                      <IconClose size={13} />
+                    </button>
+                    <span style={styles.thumbNum} className="tabular-nums">
+                      {i + 1}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
-          </div>
-        </div>
 
-        {/* --- Tombol Lanjut --- */}
-        <div style={styles.ctaRow}>
-          <button
-            style={{
-              ...styles.btnPrimary,
-              ...(canFinish ? {} : styles.btnDisabled),
-            }}
-            disabled={!canFinish}
-            onClick={() => onFinish?.(photos)}
-            className={canFinish ? "btn-interactive" : ""}
-          >
-            {canFinish
-              ? `✓ Selesai Ambil Foto (${photos.length} Terkumpul)`
-              : `Ambil minimal ${requiredShots - photos.length} foto lagi`}
-          </button>
+            <button
+              type="button"
+              className="booth-btn-primary"
+              style={styles.finishBtn}
+              disabled={!canFinish}
+              onClick={() => onFinish?.(photos)}
+            >
+              {canFinish
+                ? "Pilih foto terbaik"
+                : `Ambil ${remainingNeeded} foto lagi`}
+            </button>
+          </aside>
         </div>
-      </div>
+      </main>
     </div>
   );
 }
 
 const styles = {
-  wrap: {
-    display: "flex",
-    flexDirection: "column",
-    minHeight: "100%",
-    background: "#FFFDF8",
-    fontFamily: "'Courier New', ui-monospace, monospace",
-    color: "#1E1A16",
-  },
-  topbar: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "12px 16px",
-    borderBottom: "2px solid #1E1A16",
-    background: "#FFFDF8",
-  },
-  backBtn: {
-    background: "none",
-    border: "none",
-    color: "#8A8073",
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-    cursor: "pointer",
-    fontFamily: "inherit",
-    fontWeight: "bold",
-  },
-  stepLabel: {
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-    fontWeight: "bold",
-  },
-  uploadAltBtn: {
-    background: "transparent",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 8,
-    padding: "6px 10px",
-    fontFamily: "inherit",
-    fontSize: 10,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  content: {
-    flex: 1,
-    padding: "12px 16px 20px",
-    display: "flex",
-    flexDirection: "column",
-    maxWidth: 520,
-    margin: "0 auto",
-    width: "100%",
-    boxSizing: "border-box",
+  topUploadBtn: {
+    minHeight: 40,
+    padding: "6px 12px",
+    fontSize: 13,
   },
   headerRow: {
     display: "flex",
+    alignItems: "flex-end",
     justifyContent: "space-between",
-    alignItems: "center",
     flexWrap: "wrap",
-    gap: 8,
-    marginBottom: 10,
+    gap: 14,
   },
   title: {
-    fontFamily: "Georgia, serif",
-    fontSize: "clamp(18px, 4vw, 22px)",
-    margin: "0 0 2px",
+    fontSize: "clamp(26px, 4vw, 34px)",
   },
-  subtext: {
-    fontSize: 11,
-    color: "#3E7C6B",
-    fontWeight: "bold",
-    margin: 0,
-  },
-  timerPicker: {
+  timerGroup: {
     display: "flex",
     alignItems: "center",
-    gap: 4,
-    background: "#EDE7D9",
-    border: "1px solid #1E1A16",
-    borderRadius: 20,
-    padding: "3px 6px",
+    gap: 10,
   },
   timerLabel: {
-    fontSize: 10,
-    fontWeight: "bold",
-    color: "#6D6457",
-    paddingLeft: 4,
+    fontSize: 13,
+    fontWeight: 600,
+    color: "var(--booth-muted)",
+  },
+  timerSegmented: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    padding: 4,
+    borderRadius: 12,
+    background: "var(--booth-surface)",
+    border: "1px solid var(--booth-border)",
   },
   timerBtn: {
-    background: "transparent",
+    minHeight: 36,
+    padding: "6px 12px",
+    borderRadius: 8,
     border: "none",
-    borderRadius: 14,
-    padding: "4px 8px",
-    fontFamily: "inherit",
-    fontSize: 10,
-    fontWeight: "bold",
+    background: "transparent",
+    color: "var(--booth-muted)",
+    fontSize: 13,
+    fontWeight: 600,
     cursor: "pointer",
-    color: "#1E1A16",
-    transition: "all 0.15s ease",
+    whiteSpace: "nowrap",
+    transition: "background 0.14s ease, color 0.14s ease",
   },
   timerBtnActive: {
-    background: "#D8482E",
-    color: "#fff",
-    boxShadow: "0 2px 4px rgba(216,72,46,0.3)",
+    background: "var(--booth-accent)",
+    color: "var(--booth-accent-ink)",
+  },
+  cameraCol: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 16,
   },
   camWrap: {
     position: "relative",
-    background: "#111",
-    borderRadius: 12,
-    aspectRatio: "4/3",
-    overflow: "hidden",
-    marginBottom: 10,
-    boxShadow: "0 6px 20px rgba(0,0,0,0.18)",
-    maxHeight: "48vh",
     width: "100%",
+    aspectRatio: "4 / 3",
+    maxHeight: "62vh",
+    background: "#0C0E16",
+    borderRadius: 18,
+    border: "1.5px solid var(--booth-border)",
+    overflow: "hidden",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -761,327 +714,265 @@ const styles = {
   flashOverlay: {
     position: "absolute",
     inset: 0,
-    background: "#fff",
+    background: "#FFFFFF",
     animation: "flashEffect 0.18s ease-out forwards",
     pointerEvents: "none",
-    zIndex: 10,
+    zIndex: 12,
   },
   countdownOverlay: {
     position: "absolute",
     inset: 0,
-    background: "rgba(0,0,0,0.55)",
+    background: "rgba(19, 21, 31, 0.72)",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    zIndex: 8,
-  },
-  countdownBox: {
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "center",
+    gap: 12,
+    zIndex: 10,
   },
   countdownNum: {
-    fontFamily: "Georgia, serif",
-    fontSize: "clamp(72px, 18vw, 110px)",
-    fontWeight: "bold",
-    color: "#FFFDF8",
+    fontFamily: "var(--font-display)",
+    fontSize: "clamp(84px, 14vw, 132px)",
+    fontWeight: 800,
     lineHeight: 1,
-    textShadow: "0 0 25px rgba(216,72,46,0.9), 0 0 50px rgba(227,166,62,0.8)",
+    color: "var(--booth-accent)",
+    animation: "timerPulse 0.45s cubic-bezier(0.16, 1, 0.3, 1)",
   },
   countdownTip: {
-    fontSize: 12,
-    letterSpacing: 3,
-    color: "#E3A63E",
-    fontWeight: "bold",
+    fontFamily: "var(--font-display)",
+    fontSize: 20,
+    fontWeight: 700,
+    color: "var(--booth-paper)",
+  },
+  cancelTimerBtn: {
     marginTop: 8,
+    minHeight: 40,
+    padding: "8px 16px",
   },
-  cancelCountdownBtn: {
-    marginTop: 18,
-    background: "rgba(255,255,255,0.2)",
-    border: "1px solid #fff",
-    color: "#fff",
-    borderRadius: 20,
-    padding: "6px 14px",
-    fontFamily: "inherit",
-    fontSize: 10,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  liveBadge: {
+  hudBar: {
     position: "absolute",
-    top: 8,
-    left: 8,
-    background: "#D8482E",
-    color: "#fff",
-    fontSize: 9,
-    padding: "2px 8px",
-    borderRadius: 10,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    padding: "20px 16px 12px",
+    background: "linear-gradient(to top, rgba(19,21,31,0.82), rgba(19,21,31,0))",
     display: "flex",
     alignItems: "center",
-    gap: 4,
-    fontWeight: "bold",
-    boxShadow: "0 2px 6px rgba(0,0,0,0.3)",
+    justifyContent: "space-between",
+    pointerEvents: "none",
   },
-  liveDot: {
-    width: 6,
-    height: 6,
-    background: "#fff",
-    borderRadius: "50%",
-    display: "inline-block",
+  liveText: {
+    fontSize: 13,
+    fontWeight: 600,
+    color: "var(--booth-mint)",
   },
-  countBadge: {
-    position: "absolute",
-    top: 8,
-    right: 8,
-    background: "rgba(0,0,0,0.65)",
-    color: "#fff",
-    fontSize: 10,
-    padding: "4px 9px",
-    borderRadius: 10,
-    backdropFilter: "blur(4px)",
+  counterText: {
+    fontSize: 13,
+    fontWeight: 600,
+    color: "var(--booth-paper)",
+    marginLeft: "auto",
   },
-  errorFallbackContainer: {
-    height: "100%",
-    width: "100%",
+  shutterDeck: {
     display: "flex",
-    flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    padding: 16,
-    textAlign: "center",
-    background: "#24201D",
-    color: "#FFFDF8",
-    boxSizing: "border-box",
+    gap: 24,
+    padding: "4px 0",
   },
-  fallbackIcon: {
-    fontSize: 32,
-    marginBottom: 6,
+  sideControlBtn: {
+    width: 50,
+    height: 50,
+    minHeight: 50,
+    padding: 0,
+    borderRadius: "50%",
   },
-  fallbackTitle: {
-    fontFamily: "Georgia, serif",
-    fontSize: 15,
-    margin: "0 0 6px",
-    color: "#F6F1E7",
-  },
-  fallbackDesc: {
-    fontSize: 11,
-    color: "#C9C2B4",
-    margin: "0 0 12px",
-    lineHeight: 1.4,
-    maxWidth: 360,
-  },
-  httpHintBox: {
-    background: "#2E2823",
-    border: "1.5px solid #E3A63E",
-    borderRadius: 8,
-    padding: "10px 12px",
-    margin: "0 0 14px",
-    maxWidth: 380,
-    width: "100%",
-    boxSizing: "border-box",
-  },
-  fallbackActions: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-    width: "100%",
-    maxWidth: 280,
-  },
-  btnPrimarySmall: {
-    background: "#D8482E",
-    color: "#fff",
-    border: "none",
-    borderRadius: 8,
-    padding: "9px 14px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  btnSecondarySmall: {
-    background: "#3E7C6B",
-    color: "#fff",
-    border: "none",
-    borderRadius: 8,
-    padding: "9px 14px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  btnOutlineSmall: {
+  shutterOuter: {
+    width: 78,
+    height: 78,
+    borderRadius: "50%",
+    border: "4px solid var(--booth-paper)",
     background: "transparent",
-    color: "#F6F1E7",
-    border: "1px dashed #C9C2B4",
-    borderRadius: 8,
-    padding: "9px 14px",
-    fontFamily: "inherit",
-    fontSize: 11,
+    padding: 5,
     cursor: "pointer",
-  },
-  shutterRow: {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    gap: "clamp(16px, 6vw, 32px)",
-    margin: "8px 0 12px",
   },
-  shutterBtn: {
-    position: "relative",
-    width: 68,
-    height: 68,
+  shutterInner: {
+    width: "100%",
+    height: "100%",
     borderRadius: "50%",
-    background: "#D8482E",
-    border: "4px solid #1E1A16",
-    cursor: "pointer",
-    boxShadow: "0 4px 14px rgba(216,72,46,0.35)",
+    background: "var(--booth-accent)",
+    color: "var(--booth-accent-ink)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
+    fontFamily: "var(--font-display)",
+    fontSize: 20,
+    fontWeight: 800,
   },
   shutterDisabled: {
-    opacity: 0.5,
+    opacity: 0.4,
     cursor: "not-allowed",
   },
   shutterCounting: {
-    background: "#3E7C6B",
-    borderColor: "#1E1A16",
+    borderColor: "var(--booth-coral)",
   },
-  shutterCountdownText: {
-    fontSize: 24,
-    fontWeight: "bold",
-    color: "#fff",
+  errorContainer: {
+    width: "100%",
+    height: "100%",
+    overflowY: "auto",
+    padding: "24px 20px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    textAlign: "center",
+    background: "var(--booth-surface)",
   },
-  shutterTimerBadge: {
-    position: "absolute",
-    top: -4,
-    right: -4,
-    background: "#1E1A16",
-    color: "#E3A63E",
-    fontSize: 9,
-    padding: "2px 5px",
-    borderRadius: 8,
-    fontWeight: "bold",
-    border: "1px solid #fff",
-  },
-  sideControlBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: "50%",
-    background: "#FFFDF8",
-    border: "2px solid #1E1A16",
-    fontSize: 18,
-    cursor: "pointer",
+  errorIconWrap: {
+    width: 52,
+    height: 52,
+    borderRadius: 14,
+    background: "rgba(255, 202, 58, 0.14)",
+    color: "var(--booth-accent)",
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    boxShadow: "0 2px 6px rgba(0,0,0,0.08)",
+    marginBottom: 12,
   },
-  thumbArea: {
-    marginBottom: 10,
-  },
-  thumbHeader: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
+  errorTitle: {
+    fontSize: 20,
     marginBottom: 6,
   },
-  thumbLabel: {
-    fontSize: 10,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    color: "#8A8073",
+  errorDesc: {
+    margin: "0 0 16px",
+    fontSize: 14,
+    color: "var(--booth-muted)",
+    maxWidth: 420,
+    lineHeight: 1.55,
   },
-  inlineDemoBtn: {
-    background: "transparent",
-    border: "1px dashed #3E7C6B",
-    color: "#3E7C6B",
-    borderRadius: 4,
-    padding: "2px 6px",
-    fontSize: 9,
-    cursor: "pointer",
-    fontWeight: "bold",
+  httpHintBox: {
+    background: "var(--booth-canvas)",
+    border: "1px solid var(--booth-border-strong)",
+    borderRadius: 12,
+    padding: "12px 14px",
+    marginBottom: 16,
+    maxWidth: 440,
+    width: "100%",
+    textAlign: "left",
   },
-  thumbStrip: {
+  httpHintTitle: {
+    fontSize: 13,
+    fontWeight: 700,
+    color: "var(--booth-accent)",
+    marginBottom: 6,
+  },
+  httpHintList: {
+    margin: 0,
+    paddingLeft: 18,
+    fontSize: 12,
+    color: "var(--booth-muted)",
+    lineHeight: 1.55,
+  },
+  codeBlock: {
+    display: "block",
+    margin: "4px 0",
+    padding: "5px 8px",
+    borderRadius: 6,
+    background: "var(--booth-surface)",
+    color: "var(--booth-paper)",
+    fontSize: 11,
+    wordBreak: "break-all",
+  },
+  errorActions: {
     display: "flex",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: 10,
+  },
+  reelPanel: {
+    background: "var(--booth-surface)",
+    border: "1px solid var(--booth-border)",
+    borderRadius: 18,
+    padding: 18,
+    display: "flex",
+    flexDirection: "column",
+    gap: 14,
+  },
+  reelHeader: {
+    display: "flex",
+    alignItems: "baseline",
+    justifyContent: "space-between",
     gap: 8,
-    overflowX: "auto",
-    paddingBottom: 6,
-    minHeight: 64,
+  },
+  reelTitle: {
+    fontFamily: "var(--font-display)",
+    fontSize: 18,
+    fontWeight: 700,
+    margin: 0,
+    color: "var(--booth-paper)",
+  },
+  reelCount: {
+    fontSize: 13,
+    color: "var(--booth-muted)",
+  },
+  emptyReel: {
+    padding: "24px 14px",
+    borderRadius: 12,
+    border: "1px dashed var(--booth-border-strong)",
+    color: "var(--booth-muted)",
+    fontSize: 13,
+    lineHeight: 1.5,
+    textAlign: "center",
+  },
+  thumbGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fill, minmax(84px, 1fr))",
+    gap: 10,
+    maxHeight: 340,
+    overflowY: "auto",
   },
   thumbItem: {
     position: "relative",
-    flex: "0 0 auto",
-    width: 62,
-    height: 62,
+    aspectRatio: "4 / 3",
+    borderRadius: 10,
+    overflow: "hidden",
+    background: "#0C0E16",
+    border: "1px solid var(--booth-border-strong)",
   },
   thumbImg: {
     width: "100%",
     height: "100%",
     objectFit: "cover",
-    borderRadius: 6,
-    border: "1.5px solid #1E1A16",
     display: "block",
   },
   thumbDelete: {
     position: "absolute",
-    top: -6,
-    right: -6,
-    width: 18,
-    height: 18,
+    top: 4,
+    right: 4,
+    width: 26,
+    height: 26,
     borderRadius: "50%",
-    background: "#1E1A16",
-    color: "#fff",
     border: "none",
-    fontSize: 9,
+    background: "rgba(19, 21, 31, 0.85)",
+    color: "var(--booth-paper)",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
     cursor: "pointer",
-    lineHeight: "18px",
     padding: 0,
-    textAlign: "center",
   },
   thumbNum: {
     position: "absolute",
-    bottom: 2,
-    left: 2,
-    background: "rgba(0,0,0,0.65)",
-    color: "#fff",
-    fontSize: 8,
-    padding: "1px 4px",
-    borderRadius: 3,
-  },
-  emptyThumbHint: {
+    left: 6,
+    bottom: 4,
     fontSize: 11,
-    color: "#8A8073",
-    padding: "18px 0",
-    textAlign: "center",
+    fontWeight: 700,
+    color: "#FFFFFF",
+    textShadow: "0 1px 4px rgba(0,0,0,0.85)",
+  },
+  finishBtn: {
     width: "100%",
-  },
-  ctaRow: {
-    marginTop: "auto",
-    paddingTop: 8,
-  },
-  btnPrimary: {
-    display: "block",
-    width: "100%",
-    background: "#D8482E",
-    color: "#fff",
-    border: "none",
-    borderRadius: 10,
-    padding: 14,
-    fontFamily: "inherit",
-    fontWeight: "bold",
-    fontSize: 13,
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
-    cursor: "pointer",
-    boxShadow: "0 4px 12px rgba(216,72,46,0.22)",
-  },
-  btnDisabled: {
-    background: "#D9D2C2",
-    color: "#8A8073",
-    cursor: "not-allowed",
-    boxShadow: "none",
   },
 };

@@ -1,151 +1,116 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
+import BoothTopbar from "./BoothTopbar.jsx";
 
 export default function BackgroundPicker({ onSelect, onBack }) {
   const [backgrounds, setBackgrounds] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
-  useEffect(() => {
+  const loadBackgrounds = useCallback(() => {
+    setLoading(true);
+    setLoadError(false);
     fetch("/api/backgrounds")
-      .then((res) => res.json())
-      .then((data) => setBackgrounds(data))
-      .catch(() => setBackgrounds([]))
+      .then((res) => {
+        if (!res.ok) throw new Error("Gagal memuat");
+        return res.json();
+      })
+      .then((data) => setBackgrounds(Array.isArray(data) ? data : []))
+      .catch(() => {
+        setBackgrounds([]);
+        setLoadError(true);
+      })
       .finally(() => setLoading(false));
   }, []);
 
-  return (
-    <div style={styles.wrap} className="screen-fade">
-      <div style={styles.topbar}>
-        <button style={styles.backBtn} onClick={onBack} className="btn-interactive">
-          ‹ Kembali
-        </button>
-        <span style={styles.stepLabel}>Pilih Tema</span>
-        <span style={{ width: 60 }} />
-      </div>
+  useEffect(() => {
+    loadBackgrounds();
+  }, [loadBackgrounds]);
 
-      <div style={styles.content}>
-        <div style={styles.headerArea}>
-          <h2 style={styles.title}>Pilih Tema Visual</h2>
-          <p style={styles.desc}>
-            Warna dasar yang akan menjadi latar belakang hasil fotomu.
+  return (
+    <div className="booth-screen">
+      <BoothTopbar currentStep={2} onBack={onBack} />
+
+      <main className="booth-stage">
+        <div>
+          <h1 className="booth-heading" style={styles.title}>
+            Pilih warna latar
+          </h1>
+          <p className="booth-subcopy">
+            Warna atau motif ini bakal jadi bingkai di sekeliling fotomu.
           </p>
         </div>
 
-        {loading && <p style={styles.loading}>Memuat pilihan tema…</p>}
+        {loading && (
+          <div style={styles.stateBox}>Menyiapkan pilihan warna latar…</div>
+        )}
 
-        <div style={styles.grid}>
-          {backgrounds.map((bg) => (
+        {!loading && (loadError || backgrounds.length === 0) && (
+          <div style={styles.stateBox}>
+            <p style={{ margin: "0 0 14px", color: "var(--booth-paper)" }}>
+              Pilihan warna latar belum bisa dimuat dari server.
+            </p>
             <button
-              key={bg.id}
-              style={styles.card}
-              onClick={() => onSelect(bg)}
-              className="card-interactive"
+              type="button"
+              className="booth-btn-secondary"
+              onClick={loadBackgrounds}
             >
-              <div
-                style={{
-                  ...styles.swatch,
-                  background: bg.imageUrl
-                    ? `url(${bg.imageUrl}) center/cover`
-                    : bg.thumbColor,
-                }}
-              />
-              <b style={styles.cardName}>{bg.name}</b>
+              Coba muat ulang
             </button>
-          ))}
-        </div>
-      </div>
+          </div>
+        )}
+
+        {!loading && backgrounds.length > 0 && (
+          <div className="booth-theme-grid">
+            {backgrounds.map((bg) => (
+              <button
+                key={bg.id}
+                type="button"
+                className="booth-choice-tile"
+                onClick={() => onSelect(bg)}
+              >
+                <div
+                  style={{
+                    ...styles.swatch,
+                    background: bg.imageUrl
+                      ? `url(${bg.imageUrl}) center/cover`
+                      : bg.thumbColor,
+                  }}
+                />
+                <span style={styles.cardName}>{bg.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </main>
     </div>
   );
 }
 
 const styles = {
-  wrap: {
-    display: "flex",
-    flexDirection: "column",
-    minHeight: "100vh",
-    background: "#FFFDF8",
-    fontFamily: "'Courier New', ui-monospace, monospace",
-    color: "#1E1A16",
-  },
-  topbar: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "12px 16px",
-    borderBottom: "2px solid #1E1A16",
-    background: "#FFFDF8",
-  },
-  backBtn: {
-    background: "none",
-    border: "none",
-    color: "#8A8073",
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-    cursor: "pointer",
-    fontFamily: "inherit",
-    fontWeight: "bold",
-  },
-  stepLabel: {
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-    fontWeight: "bold",
-  },
-  content: {
-    flex: 1,
-    padding: "16px 16px 32px",
-    maxWidth: 640,
-    margin: "0 auto",
-    width: "100%",
-    boxSizing: "border-box",
-  },
-  headerArea: {
-    marginBottom: 14,
-  },
   title: {
-    fontFamily: "Georgia, serif",
-    fontSize: "clamp(20px, 4vw, 24px)",
-    margin: "0 0 4px",
+    fontSize: "clamp(26px, 4vw, 36px)",
   },
-  desc: {
-    fontSize: 12,
-    color: "#6D6457",
-    margin: 0,
-    lineHeight: 1.4,
-  },
-  loading: {
-    fontSize: 12,
-    color: "#8A8073",
-    padding: "20px 0",
-  },
-  grid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fill, minmax(130px, 1fr))",
-    gap: 12,
-  },
-  card: {
-    border: "2px solid #1E1A16",
-    borderRadius: 12,
-    background: "#fff",
-    padding: 12,
-    cursor: "pointer",
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    gap: 8,
-    fontFamily: "inherit",
+  stateBox: {
+    marginTop: 28,
+    padding: "32px 24px",
+    borderRadius: 16,
+    border: "1px solid var(--booth-border)",
+    background: "var(--booth-surface)",
+    color: "var(--booth-muted)",
     textAlign: "center",
-    boxShadow: "0 2px 8px rgba(0,0,0,0.04)",
+    fontSize: 15,
   },
   swatch: {
     width: "100%",
-    aspectRatio: "4/3",
-    borderRadius: 8,
-    border: "1.5px solid #1E1A16",
-    boxShadow: "inset 0 1px 4px rgba(0,0,0,0.1)",
+    aspectRatio: "4 / 3",
+    borderRadius: 10,
+    border: "1px solid rgba(255, 255, 255, 0.14)",
+    boxShadow: "inset 0 1px 4px rgba(0, 0, 0, 0.18)",
   },
   cardName: {
-    fontSize: 12,
-    color: "#1E1A16",
+    fontFamily: "var(--font-display)",
+    fontSize: 16,
+    fontWeight: 700,
+    color: "var(--booth-paper)",
   },
 };

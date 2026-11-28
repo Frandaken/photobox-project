@@ -1,33 +1,96 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { renderComposition } from "../utils/compositor.js";
+import BoothTopbar from "./BoothTopbar.jsx";
+import { IconCamera, IconClose } from "./BoothIcons.jsx";
+
+const DRAG_THRESHOLD_PX = 7;
 
 /**
  * SelectBest
- * User memilih foto dari hasil sesi (allPhotos), dibatasi tepat sejumlah requiredShots.
- * Layout dibuat responsif:
- * - Desktop/Tablet: Side-by-side (Frame visual di kiri, galeri foto di kanan)
- * - Mobile: Stacked vertikal dengan pratinjau proporsional
+ * Pengunjung memilih tepat sejumlah requiredShots untuk masuk ke frame.
+ * Mendukung:
+ * - Drag & drop foto dari galeri langsung ke slot atau area frame (otomatis terlayout)
+ * - Drag & drop antar slot di dalam frame untuk menukar posisi foto
+ * - Drag & drop keluar frame untuk mengosongkan slot
+ * - Drag & drop file gambar dari komputer/perangkat langsung ke frame
+ * - Ketuk/klik foto galeri sebagai alternatif cepat
  */
 export default function SelectBest({
-  allPhotos,
+  allPhotos = [],
   requiredShots = 1,
   layout,
   background,
+  onAddPhotos,
   onConfirm,
   onBack,
   onTakeMore,
 }) {
-  const [selectedIndices, setSelectedIndices] = useState([]);
+  const [slotAssignments, setSlotAssignments] = useState(() =>
+    Array.from({ length: requiredShots }, () => null)
+  );
+  const [dragState, setDragState] = useState(null);
+  const [isExternalFileDrag, setIsExternalFileDrag] = useState(false);
+  const [externalHoverSlot, setExternalHoverSlot] = useState(null);
+  const [justDroppedSlot, setJustDroppedSlot] = useState(null);
+
   const previewCanvasRef = useRef(null);
+  const frameWrapRef = useRef(null);
+  const canvasStageRef = useRef(null);
+  const pendingDragRef = useRef(null);
+  const suppressClickRef = useRef(false);
+  const dragStateRef = useRef(null);
+  const slotAssignmentsRef = useRef(slotAssignments);
+  const dropFlashTimerRef = useRef(null);
 
-  const isDone = selectedIndices.length === requiredShots;
+  dragStateRef.current = dragState;
+  slotAssignmentsRef.current = slotAssignments;
 
-  // Render ulang preview frame visual setiap kali pilihan berubah
+  // Pastikan panjang slotAssignments selalu sinkron dengan requiredShots
+  useEffect(() => {
+    setSlotAssignments((prev) => {
+      if (prev.length === requiredShots) return prev;
+      return Array.from({ length: requiredShots }, (_, i) =>
+        i < prev.length ? prev[i] : null
+      );
+    });
+  }, [requiredShots]);
+
+  // Bersihkan timer flash saat unmount
+  useEffect(() => {
+    return () => {
+      if (dropFlashTimerRef.current) clearTimeout(dropFlashTimerRef.current);
+    };
+  }, []);
+
+  const canvasW = layout?.canvasWidth || 1200;
+  const canvasH = layout?.canvasHeight || 1800;
+
+  // Normalisasi daftar slot dari layout
+  const slots = useMemo(() => {
+    if (Array.isArray(layout?.slots) && layout.slots.length > 0) {
+      return layout.slots.slice(0, requiredShots);
+    }
+    return Array.from({ length: requiredShots }, (_, i) => ({
+      x: 60,
+      y: 60 + i * Math.floor((canvasH - 120) / Math.max(requiredShots, 1)),
+      width: canvasW - 120,
+      height: Math.floor((canvasH - 120) / Math.max(requiredShots, 1)) - 20,
+      label: `Slot ${i + 1}`,
+    }));
+  }, [layout, requiredShots, canvasW, canvasH]);
+
+  const filledCount = slotAssignments.filter((idx) => idx !== null).length;
+  const isDone = filledCount === requiredShots;
+  const remaining = Math.max(requiredShots - filledCount, 0);
+
+  // Render pratinjau frame setiap kali penempatan slot berubah
   useEffect(() => {
     let cancelled = false;
     async function updateFrame() {
       if (!previewCanvasRef.current || !layout) return;
-      const chosenPhotos = selectedIndices.map((idx) => allPhotos[idx]);
+      const chosenPhotos = slotAssignments.map((idx) =>
+        idx !== null && idx !== undefined ? allPhotos[idx] : null
+      );
 
       await renderComposition(
         previewCanvasRef.current,
@@ -36,454 +99,1012 @@ export default function SelectBest({
         chosenPhotos,
         { showPlaceholders: true }
       );
+      if (cancelled) return;
     }
     updateFrame();
     return () => {
       cancelled = true;
     };
-  }, [selectedIndices, allPhotos, layout, background]);
+  }, [slotAssignments, allPhotos, layout, background]);
+
+  const triggerDropFlash = useCallback((slotIdx) => {
+    if (slotIdx === null || slotIdx === undefined) return;
+    setJustDroppedSlot(slotIdx);
+    if (dropFlashTimerRef.current) clearTimeout(dropFlashTimerRef.current);
+    dropFlashTimerRef.current = setTimeout(() => {
+      setJustDroppedSlot(null);
+    }, 420);
+  }, []);
+
+  /**
+   * Cari slot yang berada tepat di bawah koordinat pointer (clientX, clientY),
+   * serta apakah pointer berada di dalam area frame / stage drop-zone.
+   */
+  const hitTestFrame = useCallback(
+    (clientX, clientY) => {
+      const wrapEl = frameWrapRef.current;
+      const stageEl = canvasStageRef.current;
+
+      let exactSlotIdx = null;
+      let nearestSlotIdx = null;
+      let isOverCanvas = false;
+      let isOverStage = false;
+
+      if (stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        if (
+          clientX >= stageRect.left &&
+          clientX <= stageRect.right &&
+          clientY >= stageRect.top &&
+          clientY <= stageRect.bottom
+        ) {
+          isOverStage = true;
+        }
+      }
+
+      if (wrapEl) {
+        const rect = wrapEl.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          isOverCanvas = true;
+        }
+
+        if (rect.width > 0 && rect.height > 0 && (isOverCanvas || isOverStage)) {
+          const relX = ((clientX - rect.left) / rect.width) * canvasW;
+          const relY = ((clientY - rect.top) / rect.height) * canvasH;
+
+          let bestDist = Infinity;
+          for (let i = 0; i < slots.length; i++) {
+            const s = slots[i];
+            if (
+              relX >= s.x &&
+              relX <= s.x + s.width &&
+              relY >= s.y &&
+              relY <= s.y + s.height
+            ) {
+              exactSlotIdx = i;
+            }
+            const cx = s.x + s.width / 2;
+            const cy = s.y + s.height / 2;
+            const dist = Math.hypot(relX - cx, relY - cy);
+            if (dist < bestDist) {
+              bestDist = dist;
+              nearestSlotIdx = i;
+            }
+          }
+        }
+      }
+
+      return {
+        exactSlotIdx,
+        nearestSlotIdx,
+        isOverFrame: isOverCanvas || isOverStage,
+      };
+    },
+    [slots, canvasW, canvasH]
+  );
+
+  /**
+   * Tentukan slot tujuan otomatis saat foto dijatuhkan ke area frame:
+   * 1. Jika jatuh tepat di atas slot tertentu -> pakai slot itu.
+   * 2. Jika jatuh di area frame (bukan slot spesifik) -> pakai slot kosong pertama.
+   * 3. Jika semua slot sudah penuh -> pakai slot terdekat dari kursor.
+   */
+  const resolveTargetSlot = useCallback(
+    (exactSlotIdx, nearestSlotIdx, currentAssignments) => {
+      if (exactSlotIdx !== null && exactSlotIdx !== undefined) {
+        return exactSlotIdx;
+      }
+      const firstEmpty = currentAssignments.indexOf(null);
+      if (firstEmpty !== -1) return firstEmpty;
+      return nearestSlotIdx !== null ? nearestSlotIdx : 0;
+    },
+    []
+  );
+
+  /**
+   * Tempatkan photoIdx ke targetSlotIdx (atau tukar jika photoIdx sudah di slot lain).
+   */
+  const placePhotoInSlot = useCallback(
+    (photoIdx, targetSlotIdx) => {
+      if (targetSlotIdx === null || targetSlotIdx === undefined) return;
+      setSlotAssignments((prev) => {
+        const next = [...prev];
+        const existingSlot = next.indexOf(photoIdx);
+        if (existingSlot === targetSlotIdx) return prev;
+        if (existingSlot !== -1) {
+          // Tukar posisi jika foto sudah terpasang di slot lain
+          next[existingSlot] = next[targetSlotIdx];
+          next[targetSlotIdx] = photoIdx;
+        } else {
+          next[targetSlotIdx] = photoIdx;
+        }
+        return next;
+      });
+      triggerDropFlash(targetSlotIdx);
+    },
+    [triggerDropFlash]
+  );
+
+  /**
+   * Tukar isi antara dua slot di dalam frame.
+   */
+  const swapSlots = useCallback(
+    (fromSlotIdx, toSlotIdx) => {
+      if (
+        fromSlotIdx === null ||
+        toSlotIdx === null ||
+        fromSlotIdx === toSlotIdx
+      ) {
+        return;
+      }
+      setSlotAssignments((prev) => {
+        const next = [...prev];
+        const temp = next[toSlotIdx];
+        next[toSlotIdx] = next[fromSlotIdx];
+        next[fromSlotIdx] = temp;
+        return next;
+      });
+      triggerDropFlash(toSlotIdx);
+    },
+    [triggerDropFlash]
+  );
 
   const handleTogglePhoto = (photoIdx) => {
-    const existingSlot = selectedIndices.indexOf(photoIdx);
-    if (existingSlot !== -1) {
-      setSelectedIndices((prev) => prev.filter((idx) => idx !== photoIdx));
-    } else {
-      if (selectedIndices.length < requiredShots) {
-        setSelectedIndices((prev) => [...prev, photoIdx]);
-      }
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
     }
+    setSlotAssignments((prev) => {
+      const existingSlot = prev.indexOf(photoIdx);
+      if (existingSlot !== -1) {
+        const next = [...prev];
+        next[existingSlot] = null;
+        return next;
+      }
+      const firstEmpty = prev.indexOf(null);
+      if (firstEmpty !== -1) {
+        const next = [...prev];
+        next[firstEmpty] = photoIdx;
+        triggerDropFlash(firstEmpty);
+        return next;
+      }
+      return prev;
+    });
   };
 
   const handleRemoveSlot = (slotIdx) => {
-    setSelectedIndices((prev) => prev.filter((_, i) => i !== slotIdx));
+    setSlotAssignments((prev) => {
+      if (prev[slotIdx] === null) return prev;
+      const next = [...prev];
+      next[slotIdx] = null;
+      return next;
+    });
+  };
+
+  const handleAutoFill = () => {
+    setSlotAssignments((prev) => {
+      const next = [...prev];
+      const used = new Set(next.filter((v) => v !== null));
+      let photoCursor = 0;
+      for (let slotIdx = 0; slotIdx < next.length; slotIdx++) {
+        if (next[slotIdx] !== null) continue;
+        while (photoCursor < allPhotos.length && used.has(photoCursor)) {
+          photoCursor++;
+        }
+        if (photoCursor < allPhotos.length) {
+          next[slotIdx] = photoCursor;
+          used.add(photoCursor);
+          photoCursor++;
+        }
+      }
+      return next;
+    });
+  };
+
+  // --- Unified Pointer Drag & Drop (Mouse + Touchscreen Kiosk + Mobile) ---
+  const startPendingDrag = (e, payload) => {
+    // Hanya tombol mouse kiri atau sentuhan jari/stylus
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    pendingDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      ...payload,
+    };
+  };
+
+  useEffect(() => {
+    const handlePointerMove = (e) => {
+      const pending = pendingDragRef.current;
+      const active = dragStateRef.current;
+
+      if (!pending && !active) return;
+
+      const pointerId = active ? active.pointerId : pending.pointerId;
+      if (e.pointerId !== pointerId) return;
+
+      // Auto-scroll ringan bila pengguna menyeret mendekati tepi atas/bawah layar
+      if (active) {
+        const edgeMargin = 72;
+        if (e.clientY < edgeMargin) {
+          window.scrollBy(0, -14);
+        } else if (e.clientY > window.innerHeight - edgeMargin) {
+          window.scrollBy(0, 14);
+        }
+      }
+
+      if (!active && pending) {
+        const dist = Math.hypot(
+          e.clientX - pending.startX,
+          e.clientY - pending.startY
+        );
+        if (dist < DRAG_THRESHOLD_PX) return;
+
+        suppressClickRef.current = true;
+        const hit = hitTestFrame(e.clientX, e.clientY);
+        const resolved = hit.isOverFrame
+          ? resolveTargetSlot(
+              hit.exactSlotIdx,
+              hit.nearestSlotIdx,
+              slotAssignmentsRef.current
+            )
+          : null;
+
+        setDragState({
+          pointerId: pending.pointerId,
+          source: pending.source,
+          photoIdx: pending.photoIdx,
+          fromSlotIdx: pending.fromSlotIdx ?? null,
+          src: pending.src,
+          x: e.clientX,
+          y: e.clientY,
+          isOverFrame: hit.isOverFrame,
+          exactSlotIdx: hit.exactSlotIdx,
+          targetSlotIdx: resolved,
+        });
+        return;
+      }
+
+      if (active) {
+        const hit = hitTestFrame(e.clientX, e.clientY);
+        const resolved = hit.isOverFrame
+          ? resolveTargetSlot(
+              hit.exactSlotIdx,
+              hit.nearestSlotIdx,
+              slotAssignmentsRef.current
+            )
+          : null;
+
+        setDragState((prev) =>
+          prev
+            ? {
+                ...prev,
+                x: e.clientX,
+                y: e.clientY,
+                isOverFrame: hit.isOverFrame,
+                exactSlotIdx: hit.exactSlotIdx,
+                targetSlotIdx: resolved,
+              }
+            : null
+        );
+      }
+    };
+
+    const handlePointerUp = (e) => {
+      const pending = pendingDragRef.current;
+      const active = dragStateRef.current;
+
+      if (pending && e.pointerId === pending.pointerId) {
+        pendingDragRef.current = null;
+      }
+
+      if (!active || e.pointerId !== active.pointerId) return;
+
+      const hit = hitTestFrame(e.clientX, e.clientY);
+      if (hit.isOverFrame) {
+        const targetSlot = resolveTargetSlot(
+          hit.exactSlotIdx,
+          hit.nearestSlotIdx,
+          slotAssignmentsRef.current
+        );
+        if (active.source === "slot") {
+          swapSlots(active.fromSlotIdx, targetSlot);
+        } else {
+          placePhotoInSlot(active.photoIdx, targetSlot);
+        }
+      } else if (active.source === "slot" && active.fromSlotIdx !== null) {
+        // Seret foto keluar dari frame -> kosongkan slot tersebut
+        handleRemoveSlot(active.fromSlotIdx);
+      }
+
+      setDragState(null);
+      // Reset flag suppressClick sesaat setelah event click sinkron lewat
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 40);
+    };
+
+    const handlePointerCancel = () => {
+      pendingDragRef.current = null;
+      setDragState(null);
+      suppressClickRef.current = false;
+    };
+
+    window.addEventListener("pointermove", handlePointerMove, { passive: true });
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerCancel);
+
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
+    };
+  }, [hitTestFrame, resolveTargetSlot, placePhotoInSlot, swapSlots]);
+
+  // --- Native File Drop (Seret file gambar dari komputer langsung ke frame) ---
+  const isFileDragEvent = (e) =>
+    Array.from(e.dataTransfer?.types || []).includes("Files");
+
+  const handleExternalDragOver = (e) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!isExternalFileDrag) setIsExternalFileDrag(true);
+    const hit = hitTestFrame(e.clientX, e.clientY);
+    const target = resolveTargetSlot(
+      hit.exactSlotIdx,
+      hit.nearestSlotIdx,
+      slotAssignments
+    );
+    setExternalHoverSlot(target);
+  };
+
+  const handleExternalDragLeave = (e) => {
+    if (!canvasStageRef.current?.contains(e.relatedTarget)) {
+      setIsExternalFileDrag(false);
+      setExternalHoverSlot(null);
+    }
+  };
+
+  const handleExternalDrop = async (e) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    setIsExternalFileDrag(false);
+    setExternalHoverSlot(null);
+
+    const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
+      f.type.startsWith("image/")
+    );
+    if (!files.length || !onAddPhotos) return;
+
+    const readAsDataUrl = (file) =>
+      new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+
+    const dataUrls = (await Promise.all(files.map(readAsDataUrl))).filter(
+      Boolean
+    );
+    if (!dataUrls.length) return;
+
+    const startIdx = allPhotos.length;
+    onAddPhotos(dataUrls);
+
+    const hit = hitTestFrame(e.clientX, e.clientY);
+    setSlotAssignments((prev) => {
+      const next = [...prev];
+      dataUrls.forEach((_, offset) => {
+        const newPhotoIdx = startIdx + offset;
+        let targetSlot = null;
+        if (offset === 0 && hit.exactSlotIdx !== null) {
+          targetSlot = hit.exactSlotIdx;
+        } else {
+          const firstEmpty = next.indexOf(null);
+          if (firstEmpty !== -1) {
+            targetSlot = firstEmpty;
+          } else if (offset === 0) {
+            targetSlot = hit.nearestSlotIdx ?? 0;
+          }
+        }
+        if (targetSlot !== null && targetSlot < next.length) {
+          next[targetSlot] = newPhotoIdx;
+          triggerDropFlash(targetSlot);
+        }
+      });
+      return next;
+    });
   };
 
   const handleConfirm = () => {
-    const chosenPhotos = selectedIndices.map((i) => allPhotos[i]);
+    if (!isDone) return;
+    const chosenPhotos = slotAssignments.map((i) => allPhotos[i]);
     onConfirm(chosenPhotos);
   };
 
-  return (
-    <div style={styles.wrap} className="screen-fade">
-      {/* Topbar */}
-      <div style={styles.topbar}>
-        <button style={styles.backBtn} onClick={onBack} className="btn-interactive">
-          ‹ Kembali
-        </button>
-        <span style={styles.stepLabel}>Pilih Foto Terbaik</span>
-        <span style={{ width: 60 }} />
-      </div>
+  const activeHighlightSlot = isExternalFileDrag
+    ? externalHoverSlot
+    : dragState?.isOverFrame
+    ? dragState.targetSlotIdx
+    : null;
 
-      <div style={styles.content}>
-        <div style={styles.headerArea}>
-          <h2 style={styles.title}>Visual Frame & Foto Pilihan</h2>
-          <p style={styles.subtext}>
-            Pilih <b>{requiredShots} foto</b> terbaikmu untuk mengisi bingkai{" "}
-            <b>{layout?.name || "pilihan"}</b>.
+  const isAnyDragging = Boolean(dragState) || isExternalFileDrag;
+  const hasUnusedPhotos = allPhotos.length > filledCount;
+
+  return (
+    <div
+      className="booth-screen"
+      style={dragState ? { userSelect: "none", cursor: "grabbing" } : undefined}
+    >
+      <BoothTopbar currentStep={4} onBack={onBack} />
+
+      <main className="booth-stage">
+        <div>
+          <h1 className="booth-heading" style={styles.title}>
+            Pilih {requiredShots} pose favoritmu
+          </h1>
+          <p className="booth-subcopy">
+            Tarik foto ke frame agar otomatis terpasang, geser antar slot untuk
+            menukar urutan, atau ketuk langsung dari galeri.
           </p>
         </div>
 
-        {/* Main Responsive Split Container */}
-        <div style={styles.responsiveSplit}>
-          {/* Sisi Kiri / Atas: Visual Frame Live Display */}
-          <div style={styles.frameContainer}>
-            <div style={styles.frameHeader}>
-              <span style={styles.frameTitle}>
-                🖼 {layout?.paperHint || "Frame"}
+        <div className="booth-workspace-split">
+          {/* Left: Live Frame Preview + Interactive Drop Slots */}
+          <section style={styles.previewPanel}>
+            <div style={styles.panelHeader}>
+              <span style={styles.panelTitle}>
+                {layout?.name || "Pratinjau frame"}
               </span>
               <span
-                style={
-                  isDone ? styles.badgeComplete : styles.badgePending
-                }
-                className={isDone ? "pop-badge" : ""}
+                style={{
+                  ...styles.progressText,
+                  color: isDone ? "var(--booth-mint)" : "var(--booth-accent)",
+                }}
+                className="tabular-nums"
               >
                 {isDone
-                  ? "✓ Frame Lengkap!"
-                  : `${selectedIndices.length} / ${requiredShots} Terisi`}
+                  ? "Semua slot terisi"
+                  : `${filledCount} / ${requiredShots} terisi`}
               </span>
             </div>
 
-            <div style={styles.canvasWrapper}>
-              <canvas
-                ref={previewCanvasRef}
-                style={{
-                  ...styles.canvas,
-                  aspectRatio: `${layout?.canvasWidth || 1200} / ${
-                    layout?.canvasHeight || 1800
-                  }`,
-                }}
-              />
+            <div
+              ref={canvasStageRef}
+              onDragOver={handleExternalDragOver}
+              onDragLeave={handleExternalDragLeave}
+              onDrop={handleExternalDrop}
+              style={{
+                ...styles.canvasStage,
+                ...(isAnyDragging ? styles.canvasStageActive : {}),
+                ...(dragState?.isOverFrame || isExternalFileDrag
+                  ? styles.canvasStageHover
+                  : {}),
+              }}
+            >
+              <div ref={frameWrapRef} style={styles.canvasWrap}>
+                <canvas
+                  ref={previewCanvasRef}
+                  style={{
+                    ...styles.canvas,
+                    aspectRatio: `${canvasW} / ${canvasH}`,
+                  }}
+                />
+
+                {/* Interactive 1:1 Slot Overlays */}
+                <div style={styles.slotOverlayLayer}>
+                  {slots.map((slot, slotIdx) => {
+                    const assignedPhotoIdx = slotAssignments[slotIdx];
+                    const isFilled = assignedPhotoIdx !== null;
+                    const isTarget = activeHighlightSlot === slotIdx;
+                    const isBeingDragged =
+                      dragState?.source === "slot" &&
+                      dragState?.fromSlotIdx === slotIdx;
+                    const isJustDropped = justDroppedSlot === slotIdx;
+
+                    const leftPct = (slot.x / canvasW) * 100;
+                    const topPct = (slot.y / canvasH) * 100;
+                    const widthPct = (slot.width / canvasW) * 100;
+                    const heightPct = (slot.height / canvasH) * 100;
+
+                    return (
+                      <div
+                        key={slotIdx}
+                        onPointerDown={(e) => {
+                          if (!isFilled) return;
+                          e.stopPropagation();
+                          startPendingDrag(e, {
+                            source: "slot",
+                            photoIdx: assignedPhotoIdx,
+                            fromSlotIdx: slotIdx,
+                            src: allPhotos[assignedPhotoIdx],
+                          });
+                        }}
+                        style={{
+                          ...styles.slotHitZone,
+                          left: `${leftPct}%`,
+                          top: `${topPct}%`,
+                          width: `${widthPct}%`,
+                          height: `${heightPct}%`,
+                          cursor: isFilled
+                            ? dragState
+                              ? "grabbing"
+                              : "grab"
+                            : "default",
+                          opacity: isBeingDragged ? 0.35 : 1,
+                          ...(isAnyDragging && !isTarget
+                            ? styles.slotHitZoneHint
+                            : {}),
+                          ...(isTarget ? styles.slotHitZoneTarget : {}),
+                          ...(isJustDropped ? styles.slotHitZoneFlash : {}),
+                        }}
+                        title={
+                          isFilled
+                            ? `Slot ${slotIdx + 1}: geser ke slot lain untuk menukar atau tarik keluar untuk mengosongkan`
+                            : `Slot ${slotIdx + 1}: jatuhkan foto di sini`
+                        }
+                      >
+                        {isTarget && (
+                          <span style={styles.dropHintPill}>
+                            {isFilled
+                              ? dragState?.source === "slot"
+                                ? `Tukar slot ${slotIdx + 1}`
+                                : `Ganti slot ${slotIdx + 1}`
+                              : `Pasang di slot ${slotIdx + 1}`}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {isAnyDragging && (
+                <div style={styles.stageDragHint}>
+                  {dragState?.isOverFrame || isExternalFileDrag
+                    ? activeHighlightSlot !== null
+                      ? `Lepas untuk pasang otomatis di Slot ${activeHighlightSlot + 1}`
+                      : "Lepas untuk pasang otomatis ke frame"
+                    : dragState?.source === "slot"
+                    ? "Geser ke slot lain untuk menukar, atau lepas di luar untuk hapus"
+                    : "Tarik ke frame untuk pasang otomatis"}
+                </div>
+              )}
             </div>
 
-            {/* Slot indicator badges */}
-            <div style={styles.slotIndicators}>
+            {/* Interactive Slot Controls */}
+            <div style={styles.slotList}>
               {Array.from({ length: requiredShots }).map((_, slotIdx) => {
-                const photoIdx = selectedIndices[slotIdx];
-                const isFilled = photoIdx !== undefined;
+                const photoIdx = slotAssignments[slotIdx];
+                const isFilled = photoIdx !== null && photoIdx !== undefined;
                 const slotLabel =
-                  layout?.slots?.[slotIdx]?.label ||
-                  `Foto ${slotIdx + 1} (${
-                    slotIdx === 0
-                      ? "Pertama"
-                      : slotIdx === 1
-                      ? "Kedua"
-                      : slotIdx === 2
-                      ? "Ketiga"
-                      : slotIdx + 1
-                  })`;
+                  slots[slotIdx]?.label || `Slot ${slotIdx + 1}`;
+                const isTarget = activeHighlightSlot === slotIdx;
 
                 return (
-                  <div
+                  <button
                     key={slotIdx}
-                    style={{
-                      ...styles.slotTag,
-                      ...(isFilled ? styles.slotTagFilled : styles.slotTagEmpty),
-                    }}
+                    type="button"
+                    disabled={!isFilled}
                     onClick={() => isFilled && handleRemoveSlot(slotIdx)}
-                    title={isFilled ? "Klik untuk membatalkan slot ini" : ""}
-                    className="card-interactive"
+                    style={{
+                      ...styles.slotButton,
+                      ...(isFilled ? styles.slotButtonFilled : {}),
+                      ...(isTarget ? styles.slotButtonTarget : {}),
+                    }}
+                    title={isFilled ? "Ketuk untuk kosongkan slot ini" : ""}
                   >
-                    <span style={styles.slotNum}>{slotIdx + 1}</span>
-                    <span style={styles.slotName}>{slotLabel}</span>
-                    {isFilled && <span style={styles.slotCross}>✕</span>}
-                  </div>
+                    <span style={styles.slotNum} className="tabular-nums">
+                      {slotIdx + 1}
+                    </span>
+                    <span style={styles.slotLabel}>
+                      {isFilled ? `Foto #${photoIdx + 1}` : slotLabel}
+                    </span>
+                    {isFilled && <IconClose size={13} />}
+                  </button>
                 );
               })}
             </div>
-          </div>
+          </section>
 
-          {/* Sisi Kanan / Bawah: Gallery Foto & Aksi */}
-          <div style={styles.galleryContainer}>
-            <div style={styles.galleryHeader}>
-              <span style={styles.galleryTitle}>
-                Jepretanmu ({allPhotos.length} foto)
+          {/* Right: Photo Gallery & Primary CTA */}
+          <section style={styles.galleryPanel}>
+            <div style={styles.panelHeader}>
+              <span style={styles.panelTitle} className="tabular-nums">
+                Jepretanmu ({allPhotos.length})
               </span>
-              <button
-                style={styles.takeMoreBtn}
-                onClick={onTakeMore}
-                className="btn-interactive"
-              >
-                + Jepret Lagi
-              </button>
+              <div style={styles.headerActions}>
+                {!isDone && hasUnusedPhotos && (
+                  <button
+                    type="button"
+                    className="booth-btn-secondary"
+                    style={styles.retakeBtn}
+                    onClick={handleAutoFill}
+                  >
+                    <span>Isi otomatis</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="booth-btn-secondary"
+                  style={styles.retakeBtn}
+                  onClick={onTakeMore}
+                >
+                  <IconCamera size={16} />
+                  <span>Jepret lagi</span>
+                </button>
+              </div>
             </div>
 
-            <div style={styles.grid}>
+            <div className="booth-gallery-grid">
               {allPhotos.map((src, i) => {
-                const slotPos = selectedIndices.indexOf(i);
+                const slotPos = slotAssignments.indexOf(i);
                 const isChosen = slotPos !== -1;
+                const isDraggingThis =
+                  dragState?.source === "gallery" && dragState?.photoIdx === i;
 
                 return (
-                  <div
+                  <button
                     key={i}
-                    style={{
-                      ...styles.item,
-                      border: isChosen
-                        ? "3px solid #D8482E"
-                        : "2px solid #D9D2C2",
-                      boxShadow: isChosen
-                        ? "0 4px 12px rgba(216,72,46,0.3)"
-                        : "none",
-                    }}
+                    type="button"
                     onClick={() => handleTogglePhoto(i)}
+                    onPointerDown={(e) =>
+                      startPendingDrag(e, {
+                        source: "gallery",
+                        photoIdx: i,
+                        fromSlotIdx: isChosen ? slotPos : null,
+                        src,
+                      })
+                    }
+                    style={{
+                      ...styles.photoTile,
+                      borderColor: isDraggingThis
+                        ? "var(--booth-accent)"
+                        : isChosen
+                        ? "var(--booth-accent)"
+                        : "var(--booth-border)",
+                      borderStyle: isDraggingThis ? "dashed" : "solid",
+                      opacity: isDraggingThis ? 0.42 : 1,
+                    }}
                     className="card-interactive"
+                    aria-pressed={isChosen}
+                    title="Tarik ke frame atau ketuk untuk memilih"
                   >
                     <img
                       src={src}
                       alt={`Jepretan ${i + 1}`}
-                      style={styles.img}
+                      draggable={false}
+                      style={styles.photoImg}
                     />
                     {isChosen && (
-                      <div style={styles.orderBadge} className="pop-badge">
-                        #{slotPos + 1}
-                      </div>
+                      <span
+                        style={styles.orderTag}
+                        className="pop-badge tabular-nums"
+                      >
+                        {slotPos + 1}
+                      </span>
                     )}
-                    <div style={styles.photoIndexBadge}>#{i + 1}</div>
-                  </div>
+                    <span style={styles.indexLabel} className="tabular-nums">
+                      #{i + 1}
+                    </span>
+                  </button>
                 );
               })}
             </div>
 
-            {/* Action Button */}
-            <div style={styles.ctaRow}>
+            <div style={styles.ctaWrap}>
               <button
-                style={{
-                  ...styles.btnPrimary,
-                  ...(isDone ? {} : styles.btnDisabled),
-                }}
+                type="button"
+                className="booth-btn-primary"
+                style={{ width: "100%" }}
                 disabled={!isDone}
                 onClick={handleConfirm}
-                className={isDone ? "btn-interactive pop-badge" : ""}
               >
                 {isDone
-                  ? "✓ Lanjut ke Tambah Stiker"
-                  : `Pilih ${requiredShots - selectedIndices.length} foto lagi`}
+                  ? "Lanjut tambah stiker"
+                  : `Pilih ${remaining} foto lagi`}
               </button>
             </div>
-          </div>
+          </section>
         </div>
-      </div>
+      </main>
+
+      {/* Floating Drag Ghost Preview */}
+      {dragState && (
+        <div
+          style={{
+            ...styles.dragGhost,
+            transform: `translate3d(${dragState.x - 56}px, ${
+              dragState.y - 44
+            }px, 0) rotate(${dragState.isOverFrame ? 0 : -4}deg) scale(${
+              dragState.isOverFrame ? 0.94 : 1.04
+            })`,
+            borderColor: dragState.isOverFrame
+              ? "var(--booth-mint)"
+              : "var(--booth-accent)",
+          }}
+        >
+          <img
+            src={dragState.src}
+            alt=""
+            draggable={false}
+            style={styles.dragGhostImg}
+          />
+          <span style={styles.dragGhostTag} className="tabular-nums">
+            {dragState.isOverFrame && dragState.targetSlotIdx !== null
+              ? `Slot ${dragState.targetSlotIdx + 1}`
+              : `#${dragState.photoIdx + 1}`}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
 
 const styles = {
-  wrap: {
+  title: {
+    fontSize: "clamp(26px, 4vw, 34px)",
+  },
+  previewPanel: {
+    background: "var(--booth-surface)",
+    border: "1px solid var(--booth-border)",
+    borderRadius: 18,
+    padding: 18,
     display: "flex",
     flexDirection: "column",
-    minHeight: "100vh",
-    background: "#FFFDF8",
-    fontFamily: "'Courier New', ui-monospace, monospace",
-    color: "#1E1A16",
+    gap: 14,
   },
-  topbar: {
+  galleryPanel: {
     display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "12px 16px",
-    borderBottom: "2px solid #1E1A16",
-    background: "#FFFDF8",
-  },
-  backBtn: {
-    background: "none",
-    border: "none",
-    color: "#8A8073",
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-    cursor: "pointer",
-    fontFamily: "inherit",
-    fontWeight: "bold",
-  },
-  stepLabel: {
-    fontSize: 11,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-    fontWeight: "bold",
-  },
-  content: {
-    flex: 1,
-    padding: "14px 16px 28px",
-    maxWidth: 960,
-    margin: "0 auto",
-    width: "100%",
-    boxSizing: "border-box",
-  },
-  headerArea: {
-    marginBottom: 12,
-  },
-  title: {
-    fontFamily: "Georgia, serif",
-    fontSize: "clamp(20px, 4vw, 24px)",
-    margin: "0 0 2px",
-  },
-  subtext: {
-    fontSize: 12,
-    color: "#6D6457",
-    margin: 0,
-  },
-  responsiveSplit: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
+    flexDirection: "column",
     gap: 16,
-    alignItems: "start",
   },
-  frameContainer: {
-    background: "#EDE7D9",
-    border: "2px solid #1E1A16",
-    borderRadius: 12,
-    padding: 12,
-    boxShadow: "0 4px 14px rgba(0,0,0,0.06)",
-  },
-  frameHeader: {
+  panelHeader: {
     display: "flex",
+    alignItems: "center",
     justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 8,
+    gap: 10,
+    flexWrap: "wrap",
   },
-  frameTitle: {
-    fontSize: 11,
-    fontWeight: "bold",
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
-  },
-  badgePending: {
-    background: "#FFF3EE",
-    color: "#D8482E",
-    border: "1px solid #D8482E",
-    fontSize: 10,
-    padding: "2px 8px",
-    borderRadius: 12,
-    fontWeight: "bold",
-  },
-  badgeComplete: {
-    background: "#EAF3EF",
-    color: "#3E7C6B",
-    border: "1.5px solid #3E7C6B",
-    fontSize: 10,
-    padding: "2px 8px",
-    borderRadius: 12,
-    fontWeight: "bold",
-  },
-  canvasWrapper: {
+  headerActions: {
     display: "flex",
-    justifyContent: "center",
     alignItems: "center",
-    background: "#fff",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 8,
-    padding: 6,
-    overflow: "hidden",
+    gap: 8,
+    flexWrap: "wrap",
+  },
+  panelTitle: {
+    fontFamily: "var(--font-display)",
+    fontSize: 17,
+    fontWeight: 700,
+    color: "var(--booth-paper)",
+  },
+  progressText: {
+    fontSize: 13,
+    fontWeight: 600,
+  },
+  canvasStage: {
+    width: "100%",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    padding: 14,
+    borderRadius: 14,
+    background: "rgba(19, 21, 31, 0.55)",
+    borderWidth: 2,
+    borderStyle: "dashed",
+    borderColor: "transparent",
+    transition: "border-color 0.16s ease, background 0.16s ease",
+  },
+  canvasStageActive: {
+    borderColor: "var(--booth-border-strong)",
+    background: "rgba(19, 21, 31, 0.72)",
+  },
+  canvasStageHover: {
+    borderColor: "var(--booth-accent)",
+    background: "rgba(255, 202, 58, 0.08)",
+  },
+  canvasWrap: {
+    position: "relative",
+    display: "inline-block",
+    lineHeight: 0,
+    maxWidth: "100%",
   },
   canvas: {
-    width: "100%",
-    maxWidth: 260,
-    maxHeight: "50vh",
-    objectFit: "contain",
+    maxWidth: "100%",
+    maxHeight: "48vh",
+    width: "auto",
     height: "auto",
+    borderRadius: 6,
+    boxShadow: "0 12px 32px rgba(0, 0, 0, 0.45)",
     display: "block",
   },
-  slotIndicators: {
+  slotOverlayLayer: {
+    position: "absolute",
+    inset: 0,
+    borderRadius: 6,
+    overflow: "hidden",
+  },
+  slotHitZone: {
+    position: "absolute",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    border: "2px solid transparent",
+    borderRadius: 4,
+    touchAction: "none",
+    userSelect: "none",
+    transition:
+      "background 0.14s ease, border-color 0.14s ease, box-shadow 0.18s ease, opacity 0.14s ease",
+  },
+  slotHitZoneHint: {
+    border: "2px dashed rgba(255, 202, 58, 0.55)",
+    background: "rgba(19, 21, 31, 0.18)",
+  },
+  slotHitZoneTarget: {
+    border: "2.5px solid var(--booth-accent)",
+    background: "rgba(255, 202, 58, 0.28)",
+    boxShadow: "inset 0 0 0 2px rgba(19, 21, 31, 0.35)",
+  },
+  slotHitZoneFlash: {
+    border: "2.5px solid var(--booth-mint)",
+    background: "rgba(52, 211, 153, 0.22)",
+  },
+  dropHintPill: {
+    background: "rgba(19, 21, 31, 0.9)",
+    color: "var(--booth-accent)",
+    border: "1px solid var(--booth-accent)",
+    borderRadius: 8,
+    padding: "4px 9px",
+    fontSize: 11,
+    fontWeight: 700,
+    lineHeight: 1.2,
+    textAlign: "center",
+    pointerEvents: "none",
+    boxShadow: "0 4px 12px rgba(0, 0, 0, 0.45)",
+  },
+  stageDragHint: {
+    fontSize: 12,
+    fontWeight: 600,
+    color: "var(--booth-accent)",
+    textAlign: "center",
+    lineHeight: 1.35,
+  },
+  slotList: {
     display: "flex",
     flexWrap: "wrap",
-    gap: 6,
-    marginTop: 10,
-    justifyContent: "center",
+    gap: 8,
   },
-  slotTag: {
+  slotButton: {
     display: "inline-flex",
     alignItems: "center",
-    gap: 6,
-    padding: "4px 8px",
-    borderRadius: 6,
-    fontSize: 10,
+    gap: 7,
+    minHeight: 38,
+    padding: "6px 12px",
+    borderRadius: 10,
+    border: "1px dashed var(--booth-border-strong)",
+    background: "transparent",
+    color: "var(--booth-muted)",
+    fontSize: 13,
+    fontWeight: 600,
+    cursor: "default",
+    transition: "border-color 0.15s ease, background 0.15s ease",
+  },
+  slotButtonFilled: {
+    border: "1px solid var(--booth-accent)",
+    background: "rgba(255, 202, 58, 0.14)",
+    color: "var(--booth-paper)",
     cursor: "pointer",
   },
-  slotTagFilled: {
-    background: "#EAF3EF",
-    border: "1px solid #3E7C6B",
-    color: "#1E1A16",
-  },
-  slotTagEmpty: {
-    background: "#FFF",
-    border: "1px dashed #A89F91",
-    color: "#8A8073",
+  slotButtonTarget: {
+    border: "1px solid var(--booth-mint)",
+    background: "rgba(52, 211, 153, 0.18)",
+    color: "var(--booth-paper)",
   },
   slotNum: {
-    background: "#3E7C6B",
-    color: "#fff",
+    fontWeight: 700,
+    color: "var(--booth-accent)",
+  },
+  slotLabel: {
+    whiteSpace: "nowrap",
+  },
+  retakeBtn: {
+    minHeight: 40,
+    padding: "6px 14px",
+    fontSize: 13,
+  },
+  photoTile: {
+    position: "relative",
+    aspectRatio: "4 / 3",
+    borderRadius: 12,
+    overflow: "hidden",
+    borderWidth: 2.5,
+    borderStyle: "solid",
+    background: "#0C0E16",
+    padding: 0,
+    cursor: "grab",
+    touchAction: "none",
+    userSelect: "none",
+  },
+  photoImg: {
+    width: "100%",
+    height: "100%",
+    objectFit: "cover",
+    display: "block",
+    pointerEvents: "none",
+  },
+  orderTag: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    width: 28,
+    height: 28,
     borderRadius: "50%",
-    width: 14,
-    height: 14,
-    display: "inline-flex",
+    background: "var(--booth-accent)",
+    color: "var(--booth-accent-ink)",
+    fontFamily: "var(--font-display)",
+    fontSize: 14,
+    fontWeight: 800,
+    display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    fontSize: 9,
-    fontWeight: "bold",
+    boxShadow: "0 4px 10px rgba(0, 0, 0, 0.4)",
+    pointerEvents: "none",
   },
-  slotName: {
-    fontWeight: "bold",
-  },
-  slotCross: {
-    color: "#D8482E",
-    fontWeight: "bold",
-    fontSize: 10,
-    marginLeft: 2,
-  },
-  galleryContainer: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 10,
-  },
-  galleryHeader: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  galleryTitle: {
+  indexLabel: {
+    position: "absolute",
+    left: 8,
+    bottom: 6,
     fontSize: 11,
-    fontWeight: "bold",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    color: "#6D6457",
+    fontWeight: 700,
+    color: "#FFFFFF",
+    textShadow: "0 1px 4px rgba(0, 0, 0, 0.85)",
+    pointerEvents: "none",
   },
-  takeMoreBtn: {
-    background: "transparent",
-    border: "1.5px dashed #1E1A16",
-    borderRadius: 6,
-    padding: "4px 8px",
-    fontFamily: "inherit",
-    fontSize: 10,
-    cursor: "pointer",
-    color: "#1E1A16",
-    fontWeight: "bold",
+  ctaWrap: {
+    marginTop: 8,
   },
-  grid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fill, minmax(90px, 1fr))",
-    gap: 8,
-    maxHeight: "44vh",
-    overflowY: "auto",
-    padding: 2,
-  },
-  item: {
-    position: "relative",
-    aspectRatio: "1/1",
-    borderRadius: 8,
-    cursor: "pointer",
+  dragGhost: {
+    position: "fixed",
+    top: 0,
+    left: 0,
+    width: 112,
+    height: 84,
+    borderRadius: 12,
     overflow: "hidden",
-    background: "#FFF",
+    borderWidth: 2.5,
+    borderStyle: "solid",
+    boxShadow: "0 18px 36px rgba(0, 0, 0, 0.55)",
+    pointerEvents: "none",
+    zIndex: 9998,
+    willChange: "transform",
+    background: "#0C0E16",
   },
-  img: {
+  dragGhostImg: {
     width: "100%",
     height: "100%",
     objectFit: "cover",
     display: "block",
   },
-  orderBadge: {
+  dragGhostTag: {
     position: "absolute",
-    top: 4,
-    left: 4,
-    background: "#D8482E",
-    color: "#fff",
-    borderRadius: 12,
-    fontSize: 10,
+    right: 6,
+    bottom: 6,
+    background: "rgba(19, 21, 31, 0.88)",
+    color: "var(--booth-accent)",
+    fontSize: 11,
+    fontWeight: 800,
     padding: "2px 7px",
-    fontWeight: "bold",
-    boxShadow: "0 2px 6px rgba(0,0,0,0.3)",
-  },
-  photoIndexBadge: {
-    position: "absolute",
-    bottom: 4,
-    right: 4,
-    background: "rgba(0,0,0,0.65)",
-    color: "#fff",
-    borderRadius: 4,
-    fontSize: 8,
-    padding: "1px 4px",
-  },
-  ctaRow: {
-    marginTop: 10,
-  },
-  btnPrimary: {
-    display: "block",
-    width: "100%",
-    background: "#D8482E",
-    color: "#fff",
-    border: "none",
-    borderRadius: 10,
-    padding: 14,
-    fontFamily: "inherit",
-    fontWeight: "bold",
-    fontSize: 13,
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
-    cursor: "pointer",
-    boxShadow: "0 4px 12px rgba(216,72,46,0.22)",
-  },
-  btnDisabled: {
-    background: "#D9D2C2",
-    color: "#8A8073",
-    cursor: "not-allowed",
-    boxShadow: "none",
+    borderRadius: 6,
   },
 };
