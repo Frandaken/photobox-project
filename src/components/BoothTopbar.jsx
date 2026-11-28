@@ -1,5 +1,13 @@
-import React from "react";
-import { IconArrowLeft } from "./BoothIcons.jsx";
+import React, { createContext, useContext, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  IconAlert,
+  IconArrowLeft,
+  IconClose,
+  IconRotateCcw,
+} from "./BoothIcons.jsx";
+
+export const BoothResetContext = createContext(null);
 
 const STEPS = [
   { num: 1, label: "Frame" },
@@ -17,42 +25,136 @@ const STEPS = [
 export default function BoothTopbar({
   currentStep,
   onBack,
+  onResetHome,
   rightSlot = null,
   hideBackgroundStep = false,
 }) {
+  const contextReset = useContext(BoothResetContext);
+  const handleResetHome = onResetHome || contextReset;
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
   const visibleSteps = hideBackgroundStep
     ? STEPS.filter((s) => s.num !== 2)
     : STEPS;
 
-  return (
-    <header className="booth-topbar">
-      {onBack ? (
-        <button type="button" className="booth-back-btn" onClick={onBack}>
-          <IconArrowLeft size={18} />
-          <span>Kembali</span>
-        </button>
-      ) : (
-        <span style={{ minWidth: 88 }} />
-      )}
+  useEffect(() => {
+    if (!confirmOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setConfirmOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmOpen]);
 
-      <nav className="booth-stepper" aria-label="Tahap sesi foto">
-        {visibleSteps.map((step, idx) => {
-          const isActive = step.num === currentStep;
-          const isDone = step.num < currentStep;
-          return (
-            <div
-              key={step.num}
-              className={`booth-step-item${isActive ? " is-active" : ""}${isDone ? " is-done" : ""}`}
-              aria-current={isActive ? "step" : undefined}
-            >
-              <span className="booth-step-num">{idx + 1}</span>
-              <span className="booth-step-label">{step.label}</span>
+  const confirmDialog =
+    confirmOpen && handleResetHome ? (
+      <div
+        className="booth-confirm-backdrop no-print"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="booth-reset-modal-title"
+        aria-describedby="booth-reset-modal-desc"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setConfirmOpen(false);
+        }}
+      >
+        <div className="booth-confirm-card hero-reveal">
+          <div className="booth-confirm-header">
+            <div className="booth-confirm-icon">
+              <IconAlert size={22} />
             </div>
-          );
-        })}
-      </nav>
+            <button
+              type="button"
+              className="booth-confirm-close"
+              onClick={() => setConfirmOpen(false)}
+              aria-label="Tutup dialog"
+            >
+              <IconClose size={16} />
+            </button>
+          </div>
 
-      <div className="booth-topbar-right">{rightSlot}</div>
-    </header>
+          <h2 id="booth-reset-modal-title" className="booth-confirm-title">
+            Kembali ke awal?
+          </h2>
+          <p id="booth-reset-modal-desc" className="booth-confirm-desc">
+            Semua progres, fotomu, dan stiker di sesi ini akan hilang. Yakin mau
+            mulai dari awal?
+          </p>
+
+          <div className="booth-confirm-actions">
+            <button
+              type="button"
+              className="booth-confirm-cancel"
+              onClick={() => setConfirmOpen(false)}
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              className="booth-confirm-danger"
+              onClick={() => {
+                setConfirmOpen(false);
+                handleResetHome();
+              }}
+            >
+              Ya, kembali ke awal
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
+  return (
+    <>
+      <header className="booth-topbar">
+        {onBack ? (
+          <button type="button" className="booth-back-btn" onClick={onBack}>
+            <IconArrowLeft size={18} />
+            <span>Kembali</span>
+          </button>
+        ) : (
+          <span style={{ minWidth: 88 }} />
+        )}
+
+        <nav className="booth-stepper" aria-label="Tahap sesi foto">
+          {visibleSteps.map((step, idx) => {
+            const isActive = step.num === currentStep;
+            const isDone = step.num < currentStep;
+            return (
+              <div
+                key={step.num}
+                className={`booth-step-item${isActive ? " is-active" : ""}${isDone ? " is-done" : ""}`}
+                aria-current={isActive ? "step" : undefined}
+              >
+                <span className="booth-step-num">{idx + 1}</span>
+                <span className="booth-step-label">{step.label}</span>
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="booth-topbar-right">
+          {rightSlot}
+          {handleResetHome && (
+            <button
+              type="button"
+              className="booth-home-btn"
+              onClick={() => setConfirmOpen(true)}
+            >
+              <IconRotateCcw size={15} />
+              <span>Kembali ke awal</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {confirmDialog &&
+        (typeof document !== "undefined"
+          ? createPortal(confirmDialog, document.body)
+          : confirmDialog)}
+    </>
   );
 }

@@ -6,16 +6,39 @@ import { logVerbose, logInfo, logWarn, logError } from "./logger.js";
 const createdNextcloudDirs = new Set();
 
 /**
+ * Sanitasi nama booth dari pengaturan admin agar aman untuk nama folder/file
+ * di Nextcloud, NAS, Linux, maupun Windows/SMB, sambil mempertahankan spasi.
+ */
+export function sanitizeBoothName(name) {
+  const cleaned = (typeof name === "string" ? name : "")
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, "")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^\.+|\.+$/g, "")
+    .trim();
+  return (cleaned || "Photobox").slice(0, 80);
+}
+
+/**
+ * Encode setiap segmen path untuk URL WebDAV (aman untuk spasi, #, %, &, dll).
+ */
+function encodeWebDavPath(filePath) {
+  return (filePath || "")
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+/**
  * Format hierarki sesi sesuai spesifikasi:
  * PHOTOBOX/
  * ├── 2026/          # yyyy
  * │   ├── 04/        # mm
  * │   │   ├── 230426/ # ddmmyy
- * │   │   │   └── "SESI 230426 193326" # ddmmyy dan hhmmss foto hasil (frame gabungan)
+ * │   │   │   └── "[admin-booth-name]_230426_193326" # [boothName]_[ddmmyy]_[HHmmss]
  *
- * Menggunakan zona waktu UTC+07:00 (Asia/Jakarta / WIB) dan format 24 jam.
+ * Menggunakan zona waktu UTC+07:00 (Asia/Jakarta / WIB) dan format 24 jam (00-23).
  */
-export function getSessionPaths(date = new Date()) {
+export function getSessionPaths(date = new Date(), boothName = "Photobox") {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Jakarta",
     year: "numeric",
@@ -25,6 +48,7 @@ export function getSessionPaths(date = new Date()) {
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
+    hourCycle: "h23",
   }).formatToParts(date);
 
   const getPart = (type) => parts.find((p) => p.type === type)?.value || "";
@@ -35,12 +59,14 @@ export function getSessionPaths(date = new Date()) {
   const yy = yyyy.slice(-2);
   const ddmmyy = `${dd}${mm}${yy}`;
 
-  const hh = getPart("hour");
+  const rawHour = getPart("hour");
+  const hh = rawHour === "24" ? "00" : rawHour;
   const min = getPart("minute");
   const ss = getPart("second");
   const hhmmss = `${hh}${min}${ss}`;
 
-  const sessionName = `SESI ${ddmmyy} ${hhmmss}`;
+  const safeBoothName = sanitizeBoothName(boothName);
+  const sessionName = `${safeBoothName}_${ddmmyy}_${hhmmss}`;
   const sessionDir = `PHOTOBOX/${yyyy}/${mm}/${ddmmyy}/${sessionName}`;
   const finalFileName = `${sessionName}.jpg`;
   const finalRelativePath = `${sessionDir}/${finalFileName}`;
@@ -50,6 +76,7 @@ export function getSessionPaths(date = new Date()) {
     mm,
     ddmmyy,
     hhmmss,
+    boothName: safeBoothName,
     sessionName,
     sessionDir,
     finalFileName,
@@ -80,10 +107,10 @@ export function resolveFullPath(baseFolder, relativePath) {
 /**
  * Simpan ke direktori volume storage fail-safe.
  * Mengikuti formatting folder hierarki yang sama persis dengan spesifikasi Nextcloud:
- * [DATA_DIR]/YYYY/MM/DDMMYY/SESI DDMMYY HHMMSS/
- * ├── SESI DDMMYY HHMMSS.jpg
- * ├── SESI DDMMYY HHMMSS - Original 1.jpg
- * └── SESI DDMMYY HHMMSS - Original 2.jpg
+ * [DATA_DIR]/YYYY/MM/DDMMYY/[boothName]_DDMMYY_HHMMSS/
+ * ├── [boothName]_DDMMYY_HHMMSS.jpg
+ * ├── [boothName]_DDMMYY_HHMMSS - Original 1.jpg
+ * └── [boothName]_DDMMYY_HHMMSS - Original 2.jpg
  */
 export async function saveToLocalDisk(buffer, remoteFilePath) {
   const startMs = Date.now();
@@ -92,7 +119,7 @@ export async function saveToLocalDisk(buffer, remoteFilePath) {
 
   // Jika remoteFilePath diawali dengan "PHOTOBOX/", hilangkan prefix PHOTOBOX/
   // karena volume mount di NAS sudah diarahkan ke folder /mnt/nas-pool/Share/PHOTOBOX
-  // sehingga strukturnya langsung rapi: YYYY/MM/DDMMYY/SESI DDMMYY HHMMSS/
+  // sehingga strukturnya langsung rapi: YYYY/MM/DDMMYY/[boothName]_DDMMYY_HHMMSS/
   if (cleanRel.toUpperCase().startsWith("PHOTOBOX/")) {
     cleanRel = cleanRel.substring("PHOTOBOX/".length);
   }
@@ -244,7 +271,7 @@ export async function uploadToNextcloud(
     for (const part of parts) {
       currentPath += (currentPath ? "/" : "") + part;
       if (!createdNextcloudDirs.has(currentPath)) {
-        const mkcolUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeURI(currentPath)}`;
+        const mkcolUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeWebDavPath(currentPath)}`;
         try {
           const mkRes = await fetch(mkcolUrl, {
             method: "MKCOL",
@@ -266,7 +293,7 @@ export async function uploadToNextcloud(
     }
   }
 
-  const putUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeURI(fullPath)}`;
+  const putUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeWebDavPath(fullPath)}`;
 
   const res = await fetch(putUrl, {
     method: "PUT",

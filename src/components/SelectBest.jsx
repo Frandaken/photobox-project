@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { renderComposition } from "../utils/compositor.js";
 import BoothTopbar from "./BoothTopbar.jsx";
-import { IconCamera, IconClose } from "./BoothIcons.jsx";
+import { IconAlert, IconCamera, IconClose } from "./BoothIcons.jsx";
 import { createLogger } from "../utils/logger.js";
 
 const log = createLogger("SelectBest");
@@ -35,6 +36,7 @@ export default function SelectBest({
   const [isExternalFileDrag, setIsExternalFileDrag] = useState(false);
   const [externalHoverSlot, setExternalHoverSlot] = useState(null);
   const [justDroppedSlot, setJustDroppedSlot] = useState(null);
+  const [retakeConfirmOpen, setRetakeConfirmOpen] = useState(false);
 
   const previewCanvasRef = useRef(null);
   const frameWrapRef = useRef(null);
@@ -64,6 +66,19 @@ export default function SelectBest({
       if (dropFlashTimerRef.current) clearTimeout(dropFlashTimerRef.current);
     };
   }, []);
+
+  // Tutup popup konfirmasi jepret lagi dengan tombol Escape
+  useEffect(() => {
+    if (!retakeConfirmOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setRetakeConfirmOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [retakeConfirmOpen]);
 
   const canvasW = layout?.canvasWidth || 1200;
   const canvasH = layout?.canvasHeight || 1800;
@@ -758,7 +773,7 @@ export default function SelectBest({
                   type="button"
                   className="booth-btn-secondary"
                   style={styles.retakeBtn}
-                  onClick={onTakeMore}
+                  onClick={() => setRetakeConfirmOpen(true)}
                 >
                   <IconCamera size={16} />
                   <span>Jepret lagi</span>
@@ -867,6 +882,93 @@ export default function SelectBest({
           </span>
         </div>
       )}
+
+      {/* Popup Konfirmasi Jepret Lagi */}
+      {retakeConfirmOpen &&
+        (() => {
+          const modal = (
+            <div
+              className="booth-confirm-backdrop no-print"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="retake-confirm-title"
+              aria-describedby="retake-confirm-desc"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setRetakeConfirmOpen(false);
+              }}
+            >
+              <div className="booth-confirm-card hero-reveal">
+                <div className="booth-confirm-header">
+                  <div className="booth-confirm-icon">
+                    <IconAlert size={22} />
+                  </div>
+                  <button
+                    type="button"
+                    className="booth-confirm-close"
+                    onClick={() => setRetakeConfirmOpen(false)}
+                    aria-label="Tutup dialog"
+                  >
+                    <IconClose size={16} />
+                  </button>
+                </div>
+
+                <h2 id="retake-confirm-title" className="booth-confirm-title">
+                  Mau foto ulang dari awal?
+                </h2>
+                <p id="retake-confirm-desc" className="booth-confirm-desc">
+                  Kalau foto ulang, semua foto yang sudah kamu ambil sebelumnya
+                  akan hilang. Mau ulang dari awal atau tetap simpan foto lama?
+                </p>
+
+                <div style={styles.retakeModalChoices}>
+                  <button
+                    type="button"
+                    className="booth-confirm-danger"
+                    style={styles.retakeChoiceBtn}
+                    onClick={() => {
+                      setRetakeConfirmOpen(false);
+                      onTakeMore?.("retake");
+                    }}
+                  >
+                    <span style={styles.retakeChoiceTitle}>Foto ulang</span>
+                    <span style={styles.retakeChoiceSubDark}>
+                      Hapus semua fotomu sebelumnya dan jepret dari awal
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="booth-btn-primary"
+                    style={styles.retakeChoiceBtn}
+                    onClick={() => {
+                      setRetakeConfirmOpen(false);
+                      onTakeMore?.("keep");
+                    }}
+                  >
+                    <span style={styles.retakeChoiceTitle}>
+                      Simpan foto lama
+                    </span>
+                    <span style={styles.retakeChoiceSubDark}>
+                      Simpan jepretan yang ada dan tambah foto baru
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="booth-confirm-cancel"
+                    style={styles.retakeCancelBtn}
+                    onClick={() => setRetakeConfirmOpen(false)}
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+          return typeof document !== "undefined"
+            ? createPortal(modal, document.body)
+            : modal;
+        })()}
     </div>
   );
 }
@@ -1127,5 +1229,38 @@ const styles = {
     fontWeight: 800,
     padding: "2px 7px",
     borderRadius: 6,
+  },
+  retakeModalChoices: {
+    marginTop: 20,
+    display: "flex",
+    flexDirection: "column",
+    gap: 10,
+  },
+  retakeChoiceBtn: {
+    width: "100%",
+    minHeight: 56,
+    padding: "11px 16px",
+    borderRadius: 12,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    justifyContent: "center",
+    gap: 2,
+    textAlign: "left",
+  },
+  retakeChoiceTitle: {
+    fontSize: 15,
+    fontWeight: 700,
+    lineHeight: 1.2,
+  },
+  retakeChoiceSubDark: {
+    fontSize: 12,
+    fontWeight: 500,
+    opacity: 0.82,
+    lineHeight: 1.3,
+  },
+  retakeCancelBtn: {
+    width: "100%",
+    marginTop: 2,
   },
 };

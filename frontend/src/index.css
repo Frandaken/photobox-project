@@ -243,8 +243,177 @@ input:focus-visible,
 .booth-topbar-right {
   min-width: 88px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.booth-home-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--booth-border);
+  background: var(--booth-surface);
+  color: var(--booth-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.14s var(--ease-snappy),
+    background 0.14s var(--ease-snappy),
+    border-color 0.14s var(--ease-snappy);
+}
+
+.booth-home-btn:hover {
+  color: #FF85AB;
+  background: rgba(255, 93, 143, 0.12);
+  border-color: rgba(255, 93, 143, 0.35);
+}
+
+@media (max-width: 600px) {
+  .booth-topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .booth-home-btn {
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 5px;
+  }
+}
+
+/* Confirmation Modal (Kembali ke Awal) */
+.booth-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(10, 12, 18, 0.78);
+  backdrop-filter: blur(8px);
+}
+
+.booth-confirm-card {
+  width: 100%;
+  max-width: 390px;
+  background: var(--booth-surface);
+  border: 1.5px solid var(--booth-border-strong);
+  border-radius: 22px;
+  padding: 24px;
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.65);
+  color: var(--booth-paper);
+  font-family: var(--font-body);
+}
+
+.booth-confirm-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.booth-confirm-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: rgba(255, 93, 143, 0.14);
+  border: 1px solid rgba(255, 93, 143, 0.35);
+  color: var(--booth-coral);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.booth-confirm-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--booth-border);
+  background: transparent;
+  color: var(--booth-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.booth-confirm-close:hover {
+  color: var(--booth-paper);
+  background: var(--booth-surface-hover);
+  border-color: var(--booth-border-strong);
+}
+
+.booth-confirm-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--booth-paper);
+}
+
+.booth-confirm-desc {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--booth-muted);
+}
+
+.booth-confirm-actions {
+  margin-top: 22px;
+  display: grid;
+  grid-template-columns: 1fr 1.35fr;
+  gap: 10px;
+}
+
+.booth-confirm-cancel {
+  min-height: 46px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--booth-border-strong);
+  background: var(--booth-canvas);
+  color: var(--booth-paper);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.booth-confirm-cancel:hover {
+  background: var(--booth-surface-hover);
+}
+
+.booth-confirm-danger {
+  min-height: 46px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 93, 143, 0.5);
+  background: var(--booth-coral);
+  color: #13151F;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+
+.booth-confirm-danger:hover {
+  filter: brightness(1.08);
+}
+
+.booth-confirm-danger:active {
+  transform: scale(0.98);
 }
 
 /* ============================================================

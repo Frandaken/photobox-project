@@ -44,7 +44,7 @@ function IconBackspace({ size = 20 }) {
   );
 }
 
-export default function AdminLockButton({ onUnlock }) {
+export default function AdminLockButton({ onUnlock, kioskMode = false }) {
   const [isOpen, setIsOpen] = useState(false);
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
@@ -204,6 +204,8 @@ export default function AdminLockButton({ onUnlock }) {
   // Jumlah indikator titik: minimal 6 slot agar rapi, meluas otomatis jika PIN > 6 digit
   const dotSlots = Math.max(6, Math.min(pin.length, MAX_PIN_LENGTH));
 
+  const isAccentActive = kioskMode || isHovered;
+
   return (
     <>
       {/* Tombol Gembok Diskrit di Pojok Kanan Bawah */}
@@ -213,15 +215,15 @@ export default function AdminLockButton({ onUnlock }) {
         onClick={openModal}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
-        title="Admin Panel (Alt+A)"
+        title={kioskMode ? "Admin Panel — Mode Kiosk (Alt+A)" : "Admin Panel (Alt+A)"}
         aria-label="Buka Admin Panel"
         style={{
           ...styles.lockTrigger,
-          borderColor: isHovered
+          borderColor: isAccentActive
             ? "var(--booth-accent)"
             : "var(--booth-border-strong)",
-          color: isHovered ? "var(--booth-accent)" : "var(--booth-muted)",
-          background: isHovered
+          color: isAccentActive ? "var(--booth-accent)" : "var(--booth-muted)",
+          background: isAccentActive
             ? "var(--booth-surface-hover)"
             : "rgba(28, 32, 48, 0.9)",
         }}

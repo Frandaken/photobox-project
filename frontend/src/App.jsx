@@ -9,6 +9,7 @@ import DigitalCopy from "./components/DigitalCopy.jsx";
 import Done from "./components/Done.jsx";
 import AdminLockButton from "./components/AdminLockButton.jsx";
 import OfflineIndicator from "./components/OfflineIndicator.jsx";
+import { BoothResetContext } from "./components/BoothTopbar.jsx";
 import { createLogger } from "./utils/logger.js";
 
 const log = createLogger("App");
@@ -186,6 +187,7 @@ export default function App() {
         return (
           <PhotoSession
             requiredShots={selectedLayout?.requiredShots ?? 1}
+            initialPhotos={rawPhotos}
             hideBackgroundStep={skipBg}
             kioskMode={isKioskMode}
             onFinish={(photos) => {
@@ -215,7 +217,18 @@ export default function App() {
               setChosenPhotos(photos);
               navigateTo("stickers", { chosenCount: photos.length });
             }}
-            onTakeMore={() => navigateTo("session", { reason: "retake" })}
+            onTakeMore={(mode = "retake") => {
+              if (mode === "retake") {
+                setRawPhotos([]);
+                setChosenPhotos([]);
+                navigateTo("session", { reason: "retake-clear" });
+              } else {
+                navigateTo("session", {
+                  reason: "retake-keep",
+                  keptCount: rawPhotos.length,
+                });
+              }
+            }}
             onBack={() => navigateTo("session")}
           />
         );
@@ -275,7 +288,9 @@ export default function App() {
 
   return (
     <>
-      {renderScreen()}
+      <BoothResetContext.Provider value={() => resetSession("header-reset")}>
+        {renderScreen()}
+      </BoothResetContext.Provider>
 
       {adminToken ? (
         <React.Suspense
@@ -315,6 +330,7 @@ export default function App() {
         </React.Suspense>
       ) : (
         <AdminLockButton
+          kioskMode={isKioskMode}
           onUnlock={(token) => {
             log.info("Admin panel unlocked");
             setAdminToken(token);

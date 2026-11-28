@@ -67,8 +67,9 @@ async function startServer() {
     }
 
     const startMs = Date.now();
-    // Kategorisasikan path berdasarkan hierarki: PHOTOBOX/YYYY/MM/DDMMYY/SESI DDMMYY HHMMSS
-    const sessionInfo = getSessionPaths(new Date());
+    // Kategorisasikan path berdasarkan hierarki: PHOTOBOX/YYYY/MM/DDMMYY/[boothName]_DDMMYY_HHMMSS
+    const settings = await getSettings().catch(() => ({ boothName: "Photobox" }));
+    const sessionInfo = getSessionPaths(new Date(), settings?.boothName);
     const finalBuf = dataUrlToBuffer(finalImage);
 
     logInfo("Upload", "Starting session upload", {

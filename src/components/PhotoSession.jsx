@@ -36,6 +36,7 @@ function playBeep(freq = 600, duration = 0.08) {
 
 export default function PhotoSession({
   requiredShots = 3,
+  initialPhotos = [],
   hideBackgroundStep = false,
   kioskMode = false,
   onFinish,
@@ -47,7 +48,9 @@ export default function PhotoSession({
   const streamRef = useRef(null);
   const timerIntervalRef = useRef(null);
 
-  const [photos, setPhotos] = useState([]);
+  const [photos, setPhotos] = useState(() =>
+    Array.isArray(initialPhotos) ? [...initialPhotos] : []
+  );
   const [facingMode, setFacingMode] = useState("user");
   const [hasMultipleCams, setHasMultipleCams] = useState(false);
   const [error, setError] = useState(null);
