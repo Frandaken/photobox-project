@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("Network");
 
 /**
  * useOnlineStatus
@@ -10,8 +13,14 @@ export function useOnlineStatus() {
   );
 
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
+    const handleOnline = () => {
+      log.info("Network connectivity restored (online)");
+      setIsOnline(true);
+    };
+    const handleOffline = () => {
+      log.warn("Network connectivity lost (offline)");
+      setIsOnline(false);
+    };
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);

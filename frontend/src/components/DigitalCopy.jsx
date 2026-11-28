@@ -13,7 +13,9 @@ import {
   IconExternal,
   IconPrinter,
 } from "./BoothIcons.jsx";
+import { createLogger } from "../utils/logger.js";
 
+const log = createLogger("DigitalCopy");
 const UPLOAD_ENDPOINT = "/api/upload";
 
 export default function DigitalCopy({
@@ -40,9 +42,21 @@ export default function DigitalCopy({
     async function run() {
       const canvas = canvasRef.current;
       if (!canvas) return;
+      const startMs = Date.now();
+      log.info("Rendering final high-resolution composition", {
+        layoutId: layout?.id,
+        width: layout?.canvasWidth,
+        height: layout?.canvasHeight,
+        photos: chosenPhotos?.length || 0,
+        stickers: stickers?.length || 0,
+      });
       await renderComposition(canvas, layout, background, chosenPhotos);
       await drawStickers(canvas, stickers);
       const dataUrl = canvasToDataUrl(canvas, 0.95);
+      log.info("Final composition rendered", {
+        sizeKB: Math.round((dataUrl.length * 0.75) / 1024),
+        durationMs: Date.now() - startMs,
+      });
       if (!cancelled) {
         setFinalDataUrl(dataUrl);
         setStatus("uploading");
@@ -59,6 +73,12 @@ export default function DigitalCopy({
 
     let cancelled = false;
     async function tryUpload() {
+      const startMs = Date.now();
+      log.info("Uploading session to backend", {
+        endpoint: UPLOAD_ENDPOINT,
+        finalKB: Math.round((finalDataUrl.length * 0.75) / 1024),
+        originalPhotos: allOriginalPhotos?.length || 0,
+      });
       try {
         const res = await fetch(UPLOAD_ENDPOINT, {
           method: "POST",
@@ -71,8 +91,17 @@ export default function DigitalCopy({
 
         if (!res.ok) throw new Error(`Status server ${res.status}`);
 
-        const data = await res.json();
+        const text = await res.text();
+        const data = text.trim() ? JSON.parse(text) : null;
         if (!data?.saved) throw new Error("Respons server tidak valid");
+
+        log.info("Session upload succeeded", {
+          sessionName: data.sessionName,
+          local: data.storage?.local,
+          nextcloud: data.storage?.nextcloud,
+          hasShareUrl: Boolean(data.shareUrl),
+          durationMs: Date.now() - startMs,
+        });
 
         if (!cancelled) {
           setStorageResult(data.storage);
@@ -84,13 +113,19 @@ export default function DigitalCopy({
               margin: 2,
               color: { dark: "#13151F", light: "#FFFFFF" },
             })
-              .then((qr) => setQrCodeDataUrl(qr))
-              .catch((qrErr) => console.warn("Gagal render QR:", qrErr));
+              .then((qr) => {
+                log.debug("QR code generated for share link");
+                setQrCodeDataUrl(qr);
+              })
+              .catch((qrErr) => log.warn("Failed generating QR code", { error: qrErr?.message }));
           }
           setStatus("success");
         }
       } catch (err) {
-        console.warn("Upload gagal, fallback ke unduh lokal:", err);
+        log.warn("Upload failed, falling back to local download", {
+          error: err?.message,
+          durationMs: Date.now() - startMs,
+        });
         if (!cancelled) {
           setErrorMsg(err.message);
           setStatus("failed");

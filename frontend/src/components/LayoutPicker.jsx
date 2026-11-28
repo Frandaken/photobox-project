@@ -1,5 +1,8 @@
 import React, { useEffect, useState, useCallback } from "react";
 import BoothTopbar from "./BoothTopbar.jsx";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("LayoutPicker");
 
 export default function LayoutPicker({ onSelect, onBack }) {
   const [layouts, setLayouts] = useState([]);
@@ -7,15 +10,30 @@ export default function LayoutPicker({ onSelect, onBack }) {
   const [loadError, setLoadError] = useState(false);
 
   const loadLayouts = useCallback(() => {
+    const startMs = Date.now();
     setLoading(true);
     setLoadError(false);
+    log.debug("Fetching /api/layouts");
     fetch("/api/layouts")
-      .then((res) => {
-        if (!res.ok) throw new Error("Gagal memuat");
-        return res.json();
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        if (!text.trim()) throw new Error("Respons kosong");
+        return JSON.parse(text);
       })
-      .then((data) => setLayouts(Array.isArray(data) ? data : []))
-      .catch(() => {
+      .then((data) => {
+        const list = Array.isArray(data) ? data : [];
+        log.info("Loaded layouts", {
+          count: list.length,
+          durationMs: Date.now() - startMs,
+        });
+        setLayouts(list);
+      })
+      .catch((err) => {
+        log.warn("Failed to load layouts", {
+          error: err?.message,
+          durationMs: Date.now() - startMs,
+        });
         setLayouts([]);
         setLoadError(true);
       })

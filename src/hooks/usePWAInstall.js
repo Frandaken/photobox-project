@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("PWA");
 
 /**
  * usePWAInstall
@@ -17,14 +20,19 @@ export function usePWAInstall() {
     setIsInstalled(isStandalone);
 
     const userAgent = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+    const iosDetected = /iphone|ipad|ipod/.test(userAgent);
+    setIsIOS(iosDetected);
+
+    log.debug("PWA environment checked", { isStandalone, isIOS: iosDetected });
 
     const handleBeforeInstallPrompt = (e) => {
       e.preventDefault();
+      log.info("Captured beforeinstallprompt event (kiosk install available)");
       setDeferredPrompt(e);
     };
 
     const handleAppInstalled = () => {
+      log.info("PWA installed successfully (appinstalled event)");
       setIsInstalled(true);
       setDeferredPrompt(null);
     };
@@ -43,8 +51,10 @@ export function usePWAInstall() {
 
   const install = async () => {
     if (!deferredPrompt) return false;
+    log.info("Showing native PWA install prompt");
     await deferredPrompt.prompt();
     const { outcome } = await deferredPrompt.userChoice;
+    log.info("PWA install prompt result", { outcome });
     if (outcome === "accepted") {
       setIsInstalled(true);
       setDeferredPrompt(null);

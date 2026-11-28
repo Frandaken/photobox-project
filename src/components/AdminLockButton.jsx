@@ -1,4 +1,7 @@
 import React, { useState, useEffect } from "react";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("AdminAuth");
 
 export default function AdminLockButton({ onUnlock }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -44,20 +47,28 @@ export default function AdminLockButton({ onUnlock }) {
     setLoading(true);
 
     try {
+      log.debug("Submitting admin PIN authentication");
       const res = await fetch("/api/admin/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ pin }),
       });
-      const data = await res.json();
+      const text = await res.text();
+      const data = text.trim() ? JSON.parse(text) : {};
       if (!res.ok) {
+        log.warn("Admin login rejected", { status: res.status });
         setError(data.error || "PIN salah");
+      } else if (!data.token) {
+        log.warn("Admin login returned empty token", { status: res.status });
+        setError("Respons server tidak valid");
       } else {
+        log.info("Admin login accepted");
         setIsOpen(false);
         setPin("");
         onUnlock(data.token);
       }
-    } catch {
+    } catch (err) {
+      log.error("Admin login network error", { error: err?.message });
       setError("Gagal menghubungi server");
     } finally {
       setLoading(false);

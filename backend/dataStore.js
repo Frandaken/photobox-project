@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { logVerbose, logInfo, logWarn } from "./logger.js";
 
 /**
  * dataStore.js
@@ -223,30 +224,58 @@ async function ensureDataDir() {
 }
 
 async function readJsonOrDefault(filePath, defaultValue) {
+  const fileName = path.basename(filePath);
+  const startMs = Date.now();
   try {
     const content = await fs.readFile(filePath, "utf-8");
     const trimmed = content?.trim();
     if (!trimmed) {
+      logWarn("DataStore", `Empty file detected, restoring defaults`, {
+        file: fileName,
+        defaultCount: defaultValue.length,
+      });
       await writeJson(filePath, defaultValue).catch(() => {});
       return defaultValue;
     }
     const parsed = JSON.parse(trimmed);
     if (!Array.isArray(parsed) || parsed.length === 0) {
       // Jika file hanya berisi [] atau invalid, pulihkan default template
+      logWarn("DataStore", `Invalid or empty array, restoring defaults`, {
+        file: fileName,
+        defaultCount: defaultValue.length,
+      });
       await writeJson(filePath, defaultValue).catch(() => {});
       return defaultValue;
     }
+    logVerbose("DataStore", `Loaded ${fileName}`, {
+      items: parsed.length,
+      bytes: Buffer.byteLength(content, "utf8"),
+      durationMs: Date.now() - startMs,
+    });
     return parsed;
   } catch (err) {
-    console.warn(`[DataStore] Menggunakan default untuk ${path.basename(filePath)}:`, err.message);
+    logWarn("DataStore", `Using defaults for ${fileName}`, {
+      reason: err.code || err.message,
+      defaultCount: defaultValue.length,
+    });
     await writeJson(filePath, defaultValue).catch(() => {});
     return defaultValue;
   }
 }
 
 async function writeJson(filePath, value) {
+  const fileName = path.basename(filePath);
+  const startMs = Date.now();
   await ensureDataDir();
-  await fs.writeFile(filePath, JSON.stringify(value, null, 2));
+  const payload = JSON.stringify(value, null, 2);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(tmpPath, payload);
+  await fs.rename(tmpPath, filePath);
+  logVerbose("DataStore", `Atomically wrote ${fileName}`, {
+    items: Array.isArray(value) ? value.length : undefined,
+    bytes: Buffer.byteLength(payload, "utf8"),
+    durationMs: Date.now() - startMs,
+  });
 }
 
 export async function getLayouts() {
@@ -277,6 +306,7 @@ export async function saveStickers(stickers) {
 }
 
 export async function resetDefaults(type = "all") {
+  logInfo("DataStore", "Restoring default templates", { type });
   if (type === "all" || type === "layouts") {
     await writeJson(LAYOUTS_FILE, DEFAULT_LAYOUTS);
   }

@@ -1,5 +1,8 @@
 import React, { useEffect, useState, useCallback } from "react";
 import BoothTopbar from "./BoothTopbar.jsx";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("BackgroundPicker");
 
 export default function BackgroundPicker({ onSelect, onBack }) {
   const [backgrounds, setBackgrounds] = useState([]);
@@ -7,15 +10,30 @@ export default function BackgroundPicker({ onSelect, onBack }) {
   const [loadError, setLoadError] = useState(false);
 
   const loadBackgrounds = useCallback(() => {
+    const startMs = Date.now();
     setLoading(true);
     setLoadError(false);
+    log.debug("Fetching /api/backgrounds");
     fetch("/api/backgrounds")
-      .then((res) => {
-        if (!res.ok) throw new Error("Gagal memuat");
-        return res.json();
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        if (!text.trim()) throw new Error("Respons kosong");
+        return JSON.parse(text);
       })
-      .then((data) => setBackgrounds(Array.isArray(data) ? data : []))
-      .catch(() => {
+      .then((data) => {
+        const list = Array.isArray(data) ? data : [];
+        log.info("Loaded backgrounds", {
+          count: list.length,
+          durationMs: Date.now() - startMs,
+        });
+        setBackgrounds(list);
+      })
+      .catch((err) => {
+        log.warn("Failed to load backgrounds", {
+          error: err?.message,
+          durationMs: Date.now() - startMs,
+        });
         setBackgrounds([]);
         setLoadError(true);
       })

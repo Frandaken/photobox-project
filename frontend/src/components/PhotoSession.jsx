@@ -7,6 +7,9 @@ import {
   IconImagePlus,
   IconUpload,
 } from "./BoothIcons.jsx";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("PhotoSession");
 
 /**
  * Sound synthesis helper using Web Audio API (zero external assets, works offline).
@@ -78,6 +81,12 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
       setReady(false);
       stopCurrentStream();
 
+      log.info("Starting camera", {
+        facingMode: mode,
+        isSecureContext: typeof window !== "undefined" ? window.isSecureContext : null,
+        origin: typeof window !== "undefined" ? window.location.origin : null,
+      });
+
       const isHttpInsecure =
         typeof window !== "undefined" &&
         !window.isSecureContext &&
@@ -85,6 +94,10 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
         window.location.hostname !== "127.0.0.1";
 
       if (isHttpInsecure || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        log.warn("Camera blocked or unsupported", {
+          isHttpInsecure,
+          hasMediaDevices: Boolean(navigator.mediaDevices),
+        });
         setError(
           isHttpInsecure
             ? `Browser memblokir kamera karena halaman dibuka lewat HTTP (${window.location.origin}). Gunakan HTTPS, localhost, atau aktifkan izin origin di Chrome.`
@@ -116,12 +129,25 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
         let stream = null;
         let lastErr = null;
 
-        for (const constraint of attempts) {
+        for (let idx = 0; idx < attempts.length; idx++) {
+          const constraint = attempts[idx];
           try {
+            log.debug(`Trying getUserMedia tier ${idx + 1}/${attempts.length}`, constraint);
             stream = await navigator.mediaDevices.getUserMedia(constraint);
-            if (stream) break;
+            if (stream) {
+              const track = stream.getVideoTracks()[0];
+              log.info(`Camera stream acquired on tier ${idx + 1}`, {
+                label: track?.label,
+                settings: track?.getSettings?.(),
+              });
+              break;
+            }
           } catch (attemptErr) {
             lastErr = attemptErr;
+            log.warn(`Camera tier ${idx + 1} failed`, {
+              name: attemptErr?.name,
+              message: attemptErr?.message,
+            });
             if (
               attemptErr?.name === "NotAllowedError" ||
               attemptErr?.name === "SecurityError"
@@ -145,17 +171,27 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
           video.playsInline = true;
 
           video.onloadedmetadata = () => {
+            log.debug("Video metadata loaded", {
+              width: video.videoWidth,
+              height: video.videoHeight,
+            });
             video
               .play()
-              .then(() => setReady(true))
+              .then(() => {
+                log.info("Camera preview playing");
+                setReady(true);
+              })
               .catch((playErr) => {
-                console.warn("Video play caught:", playErr);
+                log.warn("Video play promise rejected", { error: playErr?.message });
                 setReady(true);
               });
           };
         }
       } catch (err) {
-        console.warn("Kamera tidak dapat diakses:", err);
+        log.error("Camera initialization failed", {
+          name: err?.name,
+          message: err?.message,
+        });
         const isNotAllowed =
           err?.name === "NotAllowedError" ||
           err?.name === "SecurityError" ||

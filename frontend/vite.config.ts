@@ -9,16 +9,8 @@ export default defineConfig({
       registerType: "autoUpdate",
       injectRegister: null,
       manifest: false,
-      includeAssets: [
-        "icon.svg",
-        "apple-touch-icon.png",
-        "pwa-192x192.png",
-        "pwa-512x512.png",
-        "pwa-maskable-512x512.png",
-        "manifest.json",
-      ],
       workbox: {
-        globPatterns: ["**/*.{js,css,html,ico,png,svg,woff,woff2,json}"],
+        globPatterns: ["**/*.{js,css,html,ico,png,svg,woff,woff2}"],
         navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
         runtimeCaching: [
           {
@@ -60,7 +52,7 @@ export default defineConfig({
                 maxAgeSeconds: 60 * 60 * 24 * 7,
               },
               cacheableResponse: {
-                statuses: [0, 200],
+                statuses: [200],
               },
             },
           },
@@ -68,7 +60,7 @@ export default defineConfig({
       },
       devOptions: {
         enabled: true,
-        type: "module",
+        type: "classic",
       },
     }),
   ],

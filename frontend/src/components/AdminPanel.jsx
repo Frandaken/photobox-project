@@ -1,5 +1,8 @@
 import React, { useEffect, useState, useRef } from "react";
 import { renderComposition } from "../utils/compositor.js";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("AdminPanel");
 
 /**
  * AdminPanel
@@ -31,13 +34,63 @@ export default function AdminPanel({ token, onClose }) {
     Authorization: `Bearer ${token}`,
   };
 
+  const fetchJsonSafe = async (url, options = {}, retries = 2) => {
+    let lastError;
+    const method = options.method || "GET";
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const startMs = Date.now();
+      try {
+        log.debug(`${method} ${url} (attempt ${attempt + 1}/${retries + 1})`);
+        const res = await fetch(url, { cache: "no-store", ...options });
+        const text = await res.text();
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          if (text.trim()) {
+            try {
+              const parsedErr = JSON.parse(text);
+              if (parsedErr?.error) errMsg = parsedErr.error;
+            } catch {}
+          }
+          throw new Error(errMsg);
+        }
+        if (!text.trim()) {
+          throw new Error("Respons server kosong");
+        }
+        const parsed = JSON.parse(text);
+        log.debug(`${method} ${url} OK`, {
+          status: res.status,
+          bytes: text.length,
+          durationMs: Date.now() - startMs,
+        });
+        return parsed;
+      } catch (err) {
+        lastError = err;
+        log.warn(`${method} ${url} failed (attempt ${attempt + 1})`, {
+          error: err?.message,
+          durationMs: Date.now() - startMs,
+        });
+        if (attempt < retries) {
+          await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError;
+  };
+
   const loadStatus = async () => {
     setStatusLoading(true);
     try {
-      const res = await fetch("/api/admin/status", { headers: authHeaders });
-      const data = await res.json();
+      const data = await fetchJsonSafe("/api/admin/status", {
+        headers: authHeaders,
+      });
+      log.info("Loaded storage status", {
+        localActive: data?.local?.active,
+        nextcloudConfigured: data?.nextcloud?.configured,
+        nextcloudConnected: data?.nextcloud?.connected,
+      });
       setStatus(data);
     } catch (err) {
+      log.warn("Failed to load storage status", { error: err?.message });
       setStatus({ error: "Gagal terhubung ke backend" });
     } finally {
       setStatusLoading(false);
@@ -47,18 +100,21 @@ export default function AdminPanel({ token, onClose }) {
   const loadAll = async () => {
     setLoadingData(true);
     try {
-      const [layoutsRes, bgRes, stickersRes] = await Promise.all([
-        fetch("/api/layouts"),
-        fetch("/api/backgrounds"),
-        fetch("/api/stickers"),
+      const [layoutsData, bgData, stickersData] = await Promise.all([
+        fetchJsonSafe("/api/layouts"),
+        fetchJsonSafe("/api/backgrounds"),
+        fetchJsonSafe("/api/stickers"),
       ]);
-      const layoutsData = await layoutsRes.json();
-      const bgData = await bgRes.json();
-      const stickersData = await stickersRes.json();
 
       const safeLayouts = Array.isArray(layoutsData) ? layoutsData : [];
       const safeBgs = Array.isArray(bgData) ? bgData : [];
       const safeStickers = Array.isArray(stickersData) ? stickersData : [];
+
+      log.info("Loaded admin catalog", {
+        layouts: safeLayouts.length,
+        backgrounds: safeBgs.length,
+        stickers: safeStickers.length,
+      });
 
       setLayouts(safeLayouts);
       setBackgrounds(safeBgs);
@@ -67,7 +123,7 @@ export default function AdminPanel({ token, onClose }) {
         setSelectedLayoutId(safeLayouts[0].id);
       }
     } catch (err) {
-      console.error("Gagal memuat data:", err);
+      log.warn("Gagal memuat data admin", { error: err?.message || String(err) });
     } finally {
       setLoadingData(false);
     }
@@ -172,12 +228,11 @@ export default function AdminPanel({ token, onClose }) {
     }
 
     try {
-      const res = await fetch("/api/admin/reset-defaults", {
+      const data = await fetchJsonSafe("/api/admin/reset-defaults", {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({ type }),
       });
-      const data = await res.json();
       if (data.layouts) {
         setLayouts(data.layouts);
         if (data.layouts.length > 0) setSelectedLayoutId(data.layouts[0].id);

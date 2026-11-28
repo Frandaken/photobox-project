@@ -16,11 +16,19 @@ import {
   resetDefaults,
 } from "./dataStore.js";
 import { verifyPin, requireAdminAuth } from "./adminAuth.js";
+import {
+  httpLoggerMiddleware,
+  logVerbose,
+  logInfo,
+  logWarn,
+  logError,
+} from "./logger.js";
 
 const app = express();
 
 // Batas ukuran body 50MB untuk dataURL base64 foto resolusi tinggi
 app.use(express.json({ limit: "50mb" }));
+app.use(httpLoggerMiddleware);
 
 // CORS & Preflight handler agar frontend selalu bisa berkomunikasi tanpa kendala origin
 app.use((req, res, next) => {
@@ -50,19 +58,31 @@ function dataUrlToBuffer(dataUrl) {
  * Simpan hasil akhir + foto original ke NAS (SMB / Nextcloud / Fail-safe Lokal)
  */
 app.post("/api/upload", async (req, res) => {
-  const { finalImage, originalPhotos = [] } = req.body;
+  const reqId = req.reqId;
+  const { finalImage, originalPhotos = [] } = req.body || {};
 
   if (!finalImage) {
+    logWarn("Upload", "Rejected upload: missing finalImage", { reqId });
     return res.status(400).json({ error: "finalImage wajib diisi" });
   }
 
+  const startMs = Date.now();
   // Kategorisasikan path berdasarkan hierarki: PHOTOBOX/YYYY/MM/DDMMYY/SESI DDMMYY HHMMSS
   const sessionInfo = getSessionPaths(new Date());
+  const finalBuf = dataUrlToBuffer(finalImage);
+
+  logInfo("Upload", "Starting session upload", {
+    reqId,
+    sessionName: sessionInfo.sessionName,
+    sessionDir: sessionInfo.sessionDir,
+    finalKB: Math.round(finalBuf.length / 1024),
+    originalCount: originalPhotos.length,
+  });
 
   try {
     // Unggah foto hasil (frame gabungan) dan buat link share publik view-only dari Nextcloud
     const finalUploadResult = await uploadPhoto(
-      dataUrlToBuffer(finalImage),
+      finalBuf,
       sessionInfo.finalRelativePath,
       true,
       sessionInfo.sessionDir // Tautan share publik Nextcloud mengarah ke folder sesi
@@ -70,6 +90,11 @@ app.post("/api/upload", async (req, res) => {
 
     // Unggah foto-foto pose asli ke dalam folder sesi yang sama
     if (originalPhotos.length > 0) {
+      logVerbose("Upload", "Dispatching background uploads for original photos", {
+        reqId,
+        count: originalPhotos.length,
+        sessionDir: sessionInfo.sessionDir,
+      });
       Promise.all(
         originalPhotos.map((photo, i) =>
           uploadPhoto(
@@ -78,8 +103,30 @@ app.post("/api/upload", async (req, res) => {
             false
           )
         )
-      ).catch((err) => console.warn("[Upload] Gagal upload foto asli:", err.message));
+      )
+        .then(() =>
+          logVerbose("Upload", "All original photos uploaded", {
+            reqId,
+            count: originalPhotos.length,
+            sessionName: sessionInfo.sessionName,
+          })
+        )
+        .catch((err) =>
+          logWarn("Upload", "Failed uploading one or more original photos", {
+            reqId,
+            error: err.message,
+          })
+        );
     }
+
+    logInfo("Upload", "Session upload completed", {
+      reqId,
+      sessionName: sessionInfo.sessionName,
+      local: finalUploadResult.local,
+      nextcloud: finalUploadResult.nextcloud,
+      hasShareUrl: Boolean(finalUploadResult.shareUrl),
+      durationMs: Date.now() - startMs,
+    });
 
     return res.json({
       saved: true,
@@ -90,7 +137,12 @@ app.post("/api/upload", async (req, res) => {
       totalPhotos: 1 + originalPhotos.length,
     });
   } catch (err) {
-    console.error("[Upload] Gagal menyimpan:", err.message);
+    logError("Upload", "Session upload failed", {
+      reqId,
+      sessionName: sessionInfo.sessionName,
+      durationMs: Date.now() - startMs,
+      error: err.message,
+    });
     return res.status(502).json({
       error: "Tidak bisa menyimpan ke penyimpanan saat ini",
       detail: err.message,
@@ -152,32 +204,39 @@ app.get("/api/admin/status", requireAdminAuth, async (_req, res) => {
 app.put("/api/admin/layouts", requireAdminAuth, async (req, res) => {
   const layouts = req.body;
   if (!Array.isArray(layouts)) {
+    logWarn("Admin", "PUT /api/admin/layouts invalid body type");
     return res.status(400).json({ error: "Body harus berupa array layout" });
   }
   await saveLayouts(layouts);
+  logInfo("Admin", "Saved layouts", { count: layouts.length });
   res.json({ saved: true });
 });
 
 app.put("/api/admin/backgrounds", requireAdminAuth, async (req, res) => {
   const backgrounds = req.body;
   if (!Array.isArray(backgrounds)) {
+    logWarn("Admin", "PUT /api/admin/backgrounds invalid body type");
     return res.status(400).json({ error: "Body harus berupa array background" });
   }
   await saveBackgrounds(backgrounds);
+  logInfo("Admin", "Saved backgrounds", { count: backgrounds.length });
   res.json({ saved: true });
 });
 
 app.put("/api/admin/stickers", requireAdminAuth, async (req, res) => {
   const stickers = req.body;
   if (!Array.isArray(stickers)) {
+    logWarn("Admin", "PUT /api/admin/stickers invalid body type");
     return res.status(400).json({ error: "Body harus berupa array stiker" });
   }
   await saveStickers(stickers);
+  logInfo("Admin", "Saved stickers", { count: stickers.length });
   res.json({ saved: true });
 });
 
 app.post("/api/admin/reset-defaults", requireAdminAuth, async (req, res) => {
   const { type = "all" } = req.body || {};
+  logInfo("Admin", "Resetting defaults", { type });
   const result = await resetDefaults(type);
   res.json({ reset: true, ...result });
 });
@@ -189,7 +248,17 @@ app.use("/uploads", express.static(path.join(dataDir, "uploads")));
 
 const port = Number(process.env.PORT) || 5795;
 app.listen(port, "0.0.0.0", () => {
-  console.log(`Photobox backend jalan di http://0.0.0.0:${port}`);
+  logInfo("Server", `Photobox backend listening on http://0.0.0.0:${port}`, {
+    nodeEnv: process.env.NODE_ENV || "development",
+    dataDir,
+    adminPinConfigured: Boolean((process.env.ADMIN_PIN || "").trim()),
+    nextcloudConfigured: Boolean(
+      process.env.NEXTCLOUD_URL &&
+        process.env.NEXTCLOUD_USERNAME &&
+        process.env.NEXTCLOUD_APP_PASSWORD
+    ),
+    verboseLogs: String(process.env.VERBOSE_LOGS || "true") !== "false",
+  });
 });
 
 // Dual-port listening: jika port utama bukan 3000, buka juga port 3000 sebagai fallback
@@ -197,10 +266,12 @@ app.listen(port, "0.0.0.0", () => {
 if (port !== 3000) {
   try {
     const fallbackServer = app.listen(3000, "0.0.0.0", () => {
-      console.log(`Photobox backend juga aktif di fallback port 3000`);
+      logInfo("Server", "Photobox backend fallback port active on 3000");
     });
-    fallbackServer.on("error", () => {
-      // Abaikan jika port 3000 terpakai
+    fallbackServer.on("error", (err) => {
+      logVerbose("Server", "Fallback port 3000 unavailable (skipped)", {
+        code: err?.code,
+      });
     });
   } catch {}
 }

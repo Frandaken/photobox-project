@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { renderComposition } from "../utils/compositor.js";
 import BoothTopbar from "./BoothTopbar.jsx";
 import { IconMinus, IconPlus, IconRotate, IconTrash } from "./BoothIcons.jsx";
+import { createLogger } from "../utils/logger.js";
+
+const log = createLogger("StickerOverlay");
 
 /**
  * StickerOverlay
@@ -24,12 +27,26 @@ export default function StickerOverlay({
   const [baseReady, setBaseReady] = useState(false);
 
   useEffect(() => {
+    const startMs = Date.now();
+    log.debug("Fetching /api/stickers");
     fetch("/api/stickers")
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) setStickersList(data);
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const text = await res.text();
+        return text.trim() ? JSON.parse(text) : null;
       })
-      .catch(() => {});
+      .then((data) => {
+        if (Array.isArray(data)) {
+          log.info("Loaded stickers catalog", {
+            count: data.length,
+            durationMs: Date.now() - startMs,
+          });
+          setStickersList(data);
+        }
+      })
+      .catch((err) => {
+        log.warn("Failed loading stickers catalog", { error: err?.message });
+      });
   }, []);
 
   useEffect(() => {

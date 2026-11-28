@@ -9,7 +9,9 @@ import DigitalCopy from "./components/DigitalCopy.jsx";
 import Done from "./components/Done.jsx";
 import AdminLockButton from "./components/AdminLockButton.jsx";
 import OfflineIndicator from "./components/OfflineIndicator.jsx";
+import { createLogger } from "./utils/logger.js";
 
+const log = createLogger("App");
 const AdminPanel = React.lazy(() => import("./components/AdminPanel.jsx"));
 
 /**
@@ -41,7 +43,13 @@ export default function App() {
 
   const [adminToken, setAdminToken] = useState(null); // null = admin panel tertutup
 
-  const resetSession = () => {
+  const navigateTo = (nextScreen, detail) => {
+    log.info(`Screen transition: ${screen} -> ${nextScreen}`, detail);
+    setScreen(nextScreen);
+  };
+
+  const resetSession = (reason = "user") => {
+    log.info("Resetting photobox session", { reason, fromScreen: screen });
     setSelectedLayout(null);
     setSelectedBackground(null);
     setRawPhotos([]);
@@ -62,7 +70,10 @@ export default function App() {
       clearTimeout(timeoutId);
       // 150 detik tanpa aktivitas -> kembali ke idle
       timeoutId = setTimeout(() => {
-        resetSession();
+        log.warn("Inactivity timeout (150s) reached, returning to idle", {
+          screen,
+        });
+        resetSession("inactivity-timeout");
       }, 150000);
     };
 
@@ -77,22 +88,27 @@ export default function App() {
   }, [screen, adminToken]);
 
   const handlePrint = () => {
+    log.info("Triggering browser print dialog", { sessionName });
     window.print();
   };
 
   const renderScreen = () => {
     switch (screen) {
       case "idle":
-        return <IdleScreen onStart={() => setScreen("layout")} />;
+        return <IdleScreen onStart={() => navigateTo("layout")} />;
 
       case "layout":
         return (
           <LayoutPicker
             onSelect={(layout) => {
               setSelectedLayout(layout);
-              setScreen("background");
+              navigateTo("background", {
+                layoutId: layout?.id,
+                layoutName: layout?.name,
+                requiredShots: layout?.requiredShots,
+              });
             }}
-            onBack={() => setScreen("idle")}
+            onBack={() => navigateTo("idle")}
           />
         );
 
@@ -101,9 +117,12 @@ export default function App() {
           <BackgroundPicker
             onSelect={(bg) => {
               setSelectedBackground(bg);
-              setScreen("session");
+              navigateTo("session", {
+                backgroundId: bg?.id,
+                backgroundName: bg?.name,
+              });
             }}
-            onBack={() => setScreen("layout")}
+            onBack={() => navigateTo("layout")}
           />
         );
 
@@ -113,9 +132,9 @@ export default function App() {
             requiredShots={selectedLayout?.requiredShots ?? 1}
             onFinish={(photos) => {
               setRawPhotos(photos);
-              setScreen("selectBest");
+              navigateTo("selectBest", { capturedCount: photos.length });
             }}
-            onBack={() => setScreen("background")}
+            onBack={() => navigateTo("background")}
           />
         );
 
@@ -126,15 +145,18 @@ export default function App() {
             requiredShots={selectedLayout?.requiredShots ?? 1}
             layout={selectedLayout}
             background={selectedBackground}
-            onAddPhotos={(newPhotos) =>
-              setRawPhotos((prev) => [...prev, ...newPhotos])
-            }
+            onAddPhotos={(newPhotos) => {
+              log.debug("Appended external photos to session", {
+                added: newPhotos.length,
+              });
+              setRawPhotos((prev) => [...prev, ...newPhotos]);
+            }}
             onConfirm={(photos) => {
               setChosenPhotos(photos);
-              setScreen("stickers");
+              navigateTo("stickers", { chosenCount: photos.length });
             }}
-            onTakeMore={() => setScreen("session")}
-            onBack={() => setScreen("session")}
+            onTakeMore={() => navigateTo("session", { reason: "retake" })}
+            onBack={() => navigateTo("session")}
           />
         );
 
@@ -146,9 +168,9 @@ export default function App() {
             photos={chosenPhotos}
             onConfirm={(stickers) => {
               setPlacedStickers(stickers);
-              setScreen("digitalCopy");
+              navigateTo("digitalCopy", { stickerCount: stickers.length });
             }}
-            onBack={() => setScreen("selectBest")}
+            onBack={() => navigateTo("selectBest")}
           />
         );
 
@@ -164,9 +186,12 @@ export default function App() {
               setFinalDataUrl(dataUrl);
               if (nextcloudShareUrl) setShareUrl(nextcloudShareUrl);
               if (name) setSessionName(name);
-              setScreen("done");
+              navigateTo("done", {
+                sessionName: name,
+                hasShareUrl: Boolean(nextcloudShareUrl),
+              });
             }}
-            onBack={() => setScreen("stickers")}
+            onBack={() => navigateTo("stickers")}
           />
         );
 
@@ -177,7 +202,7 @@ export default function App() {
             shareUrl={shareUrl}
             sessionName={sessionName}
             onPrint={handlePrint}
-            onFinish={resetSession}
+            onFinish={() => resetSession("completed")}
           />
         );
 
@@ -212,10 +237,21 @@ export default function App() {
             </div>
           }
         >
-          <AdminPanel token={adminToken} onClose={() => setAdminToken(null)} />
+          <AdminPanel
+            token={adminToken}
+            onClose={() => {
+              log.info("Admin panel closed");
+              setAdminToken(null);
+            }}
+          />
         </React.Suspense>
       ) : (
-        <AdminLockButton onUnlock={setAdminToken} />
+        <AdminLockButton
+          onUnlock={(token) => {
+            log.info("Admin panel unlocked");
+            setAdminToken(token);
+          }}
+        />
       )}
 
       <OfflineIndicator />

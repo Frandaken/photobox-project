@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { renderComposition } from "../utils/compositor.js";
 import BoothTopbar from "./BoothTopbar.jsx";
 import { IconCamera, IconClose } from "./BoothIcons.jsx";
+import { createLogger } from "../utils/logger.js";
 
+const log = createLogger("SelectBest");
 const DRAG_THRESHOLD_PX = 7;
 
 /**
@@ -214,6 +216,10 @@ export default function SelectBest({
   const placePhotoInSlot = useCallback(
     (photoIdx, targetSlotIdx) => {
       if (targetSlotIdx === null || targetSlotIdx === undefined) return;
+      log.debug("Placed photo into frame slot", {
+        photoIdx: photoIdx + 1,
+        targetSlot: targetSlotIdx + 1,
+      });
       setSlotAssignments((prev) => {
         const next = [...prev];
         const existingSlot = next.indexOf(photoIdx);
@@ -244,6 +250,10 @@ export default function SelectBest({
       ) {
         return;
       }
+      log.debug("Swapped frame slots", {
+        fromSlot: fromSlotIdx + 1,
+        toSlot: toSlotIdx + 1,
+      });
       setSlotAssignments((prev) => {
         const next = [...prev];
         const temp = next[toSlotIdx];
@@ -498,6 +508,9 @@ export default function SelectBest({
     if (!dataUrls.length) return;
 
     const startIdx = allPhotos.length;
+    log.info("External image files dropped onto frame", {
+      count: dataUrls.length,
+    });
     onAddPhotos(dataUrls);
 
     const hit = hitTestFrame(e.clientX, e.clientY);

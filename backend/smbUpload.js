@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import { logVerbose, logInfo, logWarn, logError } from "./logger.js";
 
 // Cache direktori Nextcloud yang sudah dibuat agar menghindari MKCOL berulang
 const createdNextcloudDirs = new Set();
@@ -85,6 +86,7 @@ export function resolveFullPath(baseFolder, relativePath) {
  * └── SESI DDMMYY HHMMSS - Original 2.jpg
  */
 async function saveToLocalDisk(buffer, remoteFilePath) {
+  const startMs = Date.now();
   const dataDir = process.env.DATA_DIR || path.join(process.cwd(), "data");
   let cleanRel = (remoteFilePath || "").replace(/^\/+/, "");
 
@@ -98,7 +100,11 @@ async function saveToLocalDisk(buffer, remoteFilePath) {
   const targetPath = path.join(path.resolve(dataDir), cleanRel);
   await fs.mkdir(path.dirname(targetPath), { recursive: true });
   await fs.writeFile(targetPath, buffer);
-  console.log(`[Volume Storage] Foto tersimpan di: ${targetPath}`);
+  logInfo("VolumeStorage", "Saved photo to local volume", {
+    targetPath,
+    sizeKB: Math.round(buffer.length / 1024),
+    durationMs: Date.now() - startMs,
+  });
   return targetPath;
 }
 
@@ -121,6 +127,8 @@ export async function createNextcloudShareLink(targetPath) {
   const normalizedPath = targetPath.startsWith("/") ? targetPath : `/${targetPath}`;
 
   const shareApiUrl = `${baseUrl}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json`;
+  const startMs = Date.now();
+  logVerbose("Nextcloud", "Creating public share link", { path: normalizedPath });
 
   try {
     const res = await fetch(shareApiUrl, {
@@ -141,9 +149,19 @@ export async function createNextcloudShareLink(targetPath) {
     const data = await res.json().catch(() => null);
 
     if (data?.ocs?.data?.url) {
-      console.log("[Nextcloud] Share link created:", data.ocs.data.url);
+      logInfo("Nextcloud", "Public share link created", {
+        url: data.ocs.data.url,
+        status: res.status,
+        durationMs: Date.now() - startMs,
+      });
       return data.ocs.data.url;
     }
+
+    logVerbose("Nextcloud", "Share link POST did not return URL, querying existing shares", {
+      status: res.status,
+      ocsCode: data?.ocs?.meta?.statuscode,
+      ocsMessage: data?.ocs?.meta?.message,
+    });
 
     // Jika share link untuk path ini sudah dibuat sebelumnya, cari share yang ada
     const queryUrl = `${baseUrl}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json&path=${encodeURIComponent(normalizedPath)}`;
@@ -159,13 +177,24 @@ export async function createNextcloudShareLink(targetPath) {
     if (Array.isArray(shares) && shares.length > 0) {
       const publicShare = shares.find((s) => s.share_type === 3 || s.url) || shares[0];
       if (publicShare?.url) {
+        logInfo("Nextcloud", "Reused existing public share link", {
+          url: publicShare.url,
+          durationMs: Date.now() - startMs,
+        });
         return publicShare.url;
       }
     }
 
+    logWarn("Nextcloud", "No share link available after query", {
+      path: normalizedPath,
+      queryStatus: queryRes.status,
+    });
     return null;
   } catch (err) {
-    console.warn("[Nextcloud] Gagal generate share link:", err.message);
+    logWarn("Nextcloud", "Failed to generate share link", {
+      path: normalizedPath,
+      error: err.message,
+    });
     return null;
   }
 }
@@ -184,11 +213,18 @@ export async function uploadToNextcloud(buffer, remoteFilePath, createShare = fa
     return { success: false, shareUrl: null };
   }
 
+  const startMs = Date.now();
   const baseUrl = nextcloudUrl.replace(/\/+$/, "");
   const authHeader = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
 
   const fullPath = resolveFullPath(baseFolder, remoteFilePath);
   const parentDir = fullPath.includes("/") ? fullPath.substring(0, fullPath.lastIndexOf("/")) : "";
+
+  logVerbose("Nextcloud", "Starting WebDAV upload", {
+    fullPath,
+    sizeKB: Math.round(buffer.length / 1024),
+    createShare,
+  });
 
   // Buat hierarki folder secara bertingkat (MKCOL) jika belum dicache
   if (parentDir) {
@@ -199,12 +235,20 @@ export async function uploadToNextcloud(buffer, remoteFilePath, createShare = fa
       if (!createdNextcloudDirs.has(currentPath)) {
         const mkcolUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeURI(currentPath)}`;
         try {
-          await fetch(mkcolUrl, {
+          const mkRes = await fetch(mkcolUrl, {
             method: "MKCOL",
             headers: { Authorization: authHeader },
           });
+          logVerbose("Nextcloud", "WebDAV MKCOL directory", {
+            dir: currentPath,
+            status: mkRes.status,
+          });
           createdNextcloudDirs.add(currentPath);
-        } catch {
+        } catch (mkErr) {
+          logWarn("Nextcloud", "WebDAV MKCOL request error", {
+            dir: currentPath,
+            error: mkErr?.message,
+          });
           createdNextcloudDirs.add(currentPath);
         }
       }
@@ -224,9 +268,21 @@ export async function uploadToNextcloud(buffer, remoteFilePath, createShare = fa
 
   if (!res.ok && res.status !== 201 && res.status !== 204) {
     const errorBody = await res.text().catch(() => "");
-    console.error(`[Nextcloud WebDAV Error] status=${res.status} url=${putUrl} response=${errorBody.slice(0, 250)}`);
+    logError("Nextcloud", "WebDAV PUT failed", {
+      status: res.status,
+      fullPath,
+      durationMs: Date.now() - startMs,
+      responsePreview: errorBody.slice(0, 200),
+    });
     throw new Error(`Nextcloud WebDAV status ${res.status}: ${res.statusText || errorBody.slice(0, 100)}`);
   }
+
+  logInfo("Nextcloud", "WebDAV PUT succeeded", {
+    status: res.status,
+    fullPath,
+    sizeKB: Math.round(buffer.length / 1024),
+    durationMs: Date.now() - startMs,
+  });
 
   let shareUrl = null;
   if (createShare) {
@@ -246,9 +302,11 @@ export async function checkNextcloudConnection() {
   const password = process.env.NEXTCLOUD_APP_PASSWORD;
 
   if (!nextcloudUrl || !username || !password) {
+    logVerbose("Nextcloud", "Connection check skipped: env not configured");
     return { configured: false };
   }
 
+  const startMs = Date.now();
   const baseUrl = nextcloudUrl.replace(/\/+$/, "");
   const authHeader = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
   const checkUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/`;
@@ -262,11 +320,22 @@ export async function checkNextcloudConnection() {
       },
     });
 
-    if (res.ok || res.status === 207) {
+    const connected = res.ok || res.status === 207;
+    logInfo("Nextcloud", "Connection check completed", {
+      connected,
+      status: res.status,
+      durationMs: Date.now() - startMs,
+    });
+
+    if (connected) {
       return { configured: true, connected: true, url: nextcloudUrl };
     }
     return { configured: true, connected: false, url: nextcloudUrl, detail: `Status ${res.status} ${res.statusText}` };
   } catch (err) {
+    logWarn("Nextcloud", "Connection check failed", {
+      error: err.message,
+      durationMs: Date.now() - startMs,
+    });
     return { configured: true, connected: false, url: nextcloudUrl, detail: err.message };
   }
 }
@@ -294,9 +363,16 @@ export async function uploadPhoto(buffer, remoteFilePath, createShare = false, s
       results.nextcloud = ncRes?.success || false;
       results.shareUrl = ncRes?.shareUrl || null;
     } catch (err) {
-      console.warn("[Nextcloud] Gagal upload:", err.message);
+      logWarn("Nextcloud", "Upload failed, falling back to local volume only", {
+        remoteFilePath,
+        error: err.message,
+      });
       results.nextcloudError = err.message;
     }
+  } else {
+    logVerbose("Nextcloud", "Skipping Nextcloud upload (NEXTCLOUD_URL not set)", {
+      remoteFilePath,
+    });
   }
 
   return results;
