@@ -96,6 +96,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     boothName: "Photobox",
     logoUrl: null,
     mode: "normal",
+    maxPhotos: 15,
   });
   const [savingSettings, setSavingSettings] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
@@ -363,12 +364,21 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
             boothName: "Photobox",
             logoUrl: null,
             mode: "normal",
+            maxPhotos: 15,
           })),
         ]);
 
       const safeLayouts = Array.isArray(layoutsData) ? layoutsData : [];
       const safeBgs = Array.isArray(bgData) ? bgData : [];
       const safeStickers = Array.isArray(stickersData) ? stickersData : [];
+      const parsedMaxPhotos = Number(settingsData?.maxPhotos);
+      const safeMaxPhotos =
+        settingsData?.maxPhotos !== undefined &&
+        settingsData?.maxPhotos !== null &&
+        Number.isFinite(parsedMaxPhotos) &&
+        parsedMaxPhotos >= 0
+          ? Math.floor(parsedMaxPhotos)
+          : 15;
       const safeSettings = {
         boothName:
           typeof settingsData?.boothName === "string" &&
@@ -380,6 +390,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
             ? settingsData.logoUrl
             : null,
         mode: settingsData?.mode === "kiosk" ? "kiosk" : "normal",
+        maxPhotos: safeMaxPhotos,
       };
 
       log.info("Loaded admin catalog", {
@@ -389,6 +400,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         boothName: safeSettings.boothName,
         hasLogo: Boolean(safeSettings.logoUrl),
         mode: safeSettings.mode,
+        maxPhotos: safeSettings.maxPhotos,
       });
 
       setLayouts(safeLayouts);
@@ -553,8 +565,17 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
   const saveSettings = async (
     next,
-    successMsg = "Pengaturan identitas tersimpan"
+    successMsg = "Pengaturan photobox tersimpan"
   ) => {
+    const parsedMax = Number(next?.maxPhotos);
+    const normalizedMaxPhotos =
+      next?.maxPhotos !== undefined &&
+      next?.maxPhotos !== null &&
+      next?.maxPhotos !== "" &&
+      Number.isFinite(parsedMax) &&
+      parsedMax >= 0
+        ? Math.floor(parsedMax)
+        : 15;
     const payload = {
       boothName:
         typeof next?.boothName === "string" && next.boothName.trim()
@@ -565,6 +586,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
           ? next.logoUrl.trim()
           : null,
       mode: next?.mode === "kiosk" ? "kiosk" : "normal",
+      maxPhotos: normalizedMaxPhotos,
     };
     setSettings(payload);
     setSavingSettings(true);
@@ -3015,6 +3037,118 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                             {settings.mode === "kiosk"
                               ? "Mode Kiosk aktif: unggah file dari perangkat, tombol unduh lokal, salin tautan, dan buka tab baru disembunyikan. Tamu hanya memindai QR atau cetak."
                               : "Mode Normal aktif: seluruh fitur standar tersedia termasuk unggah foto perangkat, unduh lokal, salin tautan, dan buka tab baru."}
+                          </span>
+                        </div>
+
+                        <hr className="admin-divider" />
+
+                        <div className="admin-panel-head">
+                          <div>
+                            <h2 className="admin-panel-title">
+                              Batas Pengambilan Foto
+                            </h2>
+                            <p className="admin-panel-desc">
+                              Atur jumlah maksimal foto yang bisa diambil tamu
+                              dalam satu sesi (0 = tak terhingga).
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="admin-field">
+                          <label
+                            htmlFor="admin-max-photos"
+                            className="admin-label"
+                          >
+                            Maksimal Foto per Sesi
+                          </label>
+                          <div
+                            className="admin-actions-row"
+                            style={{ alignItems: "center", gap: 8 }}
+                          >
+                            <input
+                              id="admin-max-photos"
+                              type="number"
+                              min={0}
+                              step={1}
+                              inputMode="numeric"
+                              className="admin-input tabular-nums"
+                              style={{ maxWidth: 140 }}
+                              value={
+                                settings.maxPhotos === ""
+                                  ? ""
+                                  : settings.maxPhotos ?? 15
+                              }
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                if (raw === "") {
+                                  setSettings((prev) => ({
+                                    ...prev,
+                                    maxPhotos: "",
+                                  }));
+                                  return;
+                                }
+                                const parsed = Math.max(
+                                  0,
+                                  Math.floor(Number(raw) || 0)
+                                );
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  maxPhotos: parsed,
+                                }));
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  saveSettings(
+                                    settings,
+                                    "Batas foto tersimpan"
+                                  );
+                                }
+                              }}
+                              onBlur={() =>
+                                saveSettings(settings, "Batas foto tersimpan")
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="admin-btn-secondary"
+                              disabled={
+                                savingSettings || settings.maxPhotos === 0
+                              }
+                              onClick={() =>
+                                saveSettings(
+                                  { ...settings, maxPhotos: 0 },
+                                  "Batas foto diatur ke tak terhingga"
+                                )
+                              }
+                            >
+                              Tak terhingga (0)
+                            </button>
+                            <button
+                              type="button"
+                              className="admin-btn-secondary"
+                              disabled={
+                                savingSettings || settings.maxPhotos === 15
+                              }
+                              onClick={() =>
+                                saveSettings(
+                                  { ...settings, maxPhotos: 15 },
+                                  "Batas foto dikembalikan ke default (15)"
+                                )
+                              }
+                            >
+                              Default (15)
+                            </button>
+                          </div>
+                          <span className="admin-panel-desc">
+                            {Number(settings.maxPhotos) === 0 &&
+                            settings.maxPhotos !== ""
+                              ? "Saat ini: tak terhingga — tamu bebas mengambil foto tanpa batas."
+                              : `Saat ini: maksimal ${
+                                  settings.maxPhotos === ""
+                                    ? 15
+                                    : settings.maxPhotos
+                                } foto per sesi. Isi 0 untuk tanpa batas (default: 15).`}
                           </span>
                         </div>
 

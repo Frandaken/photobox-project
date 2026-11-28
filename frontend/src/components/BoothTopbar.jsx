@@ -18,6 +18,35 @@ const STEPS = [
   { num: 6, label: "Hasil" },
 ];
 
+function IdleTimeoutPill() {
+  const ctx = useContext(BoothResetContext);
+  const subscribe =
+    ctx && typeof ctx === "object" ? ctx.subscribeIdleSeconds : null;
+  const getInitial =
+    ctx && typeof ctx === "object" ? ctx.getIdleSeconds : null;
+
+  const [seconds, setSeconds] = useState(() =>
+    typeof getInitial === "function" ? getInitial() : null
+  );
+
+  useEffect(() => {
+    if (typeof subscribe !== "function") return;
+    return subscribe(setSeconds);
+  }, [subscribe]);
+
+  if (typeof seconds !== "number") return null;
+
+  return (
+    <span
+      className={`booth-home-timer tabular-nums${seconds <= 30 ? " is-warning" : ""}`}
+      title={`Otomatis kembali ke awal dalam ${seconds} detik jika tidak ada aktivitas`}
+      aria-label={`Sisa waktu sesi ${seconds} detik`}
+    >
+      {seconds}s
+    </span>
+  );
+}
+
 /**
  * Shared top navigation bar for the 6-step photobox guest sequence.
  * Numbering is used deliberately because the booth flow is a strict linear process.
@@ -29,7 +58,11 @@ export default function BoothTopbar({
   rightSlot = null,
   hideBackgroundStep = false,
 }) {
-  const contextReset = useContext(BoothResetContext);
+  const contextValue = useContext(BoothResetContext);
+  const contextReset =
+    typeof contextValue === "function"
+      ? contextValue
+      : contextValue?.onReset || null;
   const handleResetHome = onResetHome || contextReset;
   const [confirmOpen, setConfirmOpen] = useState(false);
 
@@ -146,6 +179,7 @@ export default function BoothTopbar({
             >
               <IconRotateCcw size={15} />
               <span>Kembali ke awal</span>
+              <IdleTimeoutPill />
             </button>
           )}
         </div>

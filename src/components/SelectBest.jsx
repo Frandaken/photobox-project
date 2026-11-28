@@ -21,6 +21,7 @@ const DRAG_THRESHOLD_PX = 7;
 export default function SelectBest({
   allPhotos = [],
   requiredShots = 1,
+  maxPhotos = 15,
   layout,
   background,
   kioskMode = false,
@@ -511,6 +512,18 @@ export default function SelectBest({
     );
     if (!files.length || !onAddPhotos) return;
 
+    const normalizedMax =
+      Number.isFinite(Number(maxPhotos)) && Number(maxPhotos) >= 0
+        ? Math.floor(Number(maxPhotos))
+        : 15;
+    const remainingCap =
+      normalizedMax > 0
+        ? Math.max(0, normalizedMax - allPhotos.length)
+        : files.length;
+    if (remainingCap <= 0) return;
+
+    const filesToRead = files.slice(0, remainingCap);
+
     const readAsDataUrl = (file) =>
       new Promise((resolve) => {
         const reader = new FileReader();
@@ -519,7 +532,7 @@ export default function SelectBest({
         reader.readAsDataURL(file);
       });
 
-    const dataUrls = (await Promise.all(files.map(readAsDataUrl))).filter(
+    const dataUrls = (await Promise.all(filesToRead.map(readAsDataUrl))).filter(
       Boolean
     );
     if (!dataUrls.length) return;

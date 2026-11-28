@@ -36,6 +36,7 @@ function playBeep(freq = 600, duration = 0.08) {
 
 export default function PhotoSession({
   requiredShots = 3,
+  maxPhotos = 15,
   initialPhotos = [],
   hideBackgroundStep = false,
   kioskMode = false,
@@ -60,6 +61,13 @@ export default function PhotoSession({
   // Timer configuration: 0 (Mati), 3, 5, 10 detik
   const [timerDuration, setTimerDuration] = useState(0);
   const [countdown, setCountdown] = useState(null);
+
+  const normalizedMaxPhotos =
+    Number.isFinite(Number(maxPhotos)) && Number(maxPhotos) >= 0
+      ? Math.floor(Number(maxPhotos))
+      : 15;
+  const hasPhotoLimit = normalizedMaxPhotos > 0;
+  const isLimitReached = hasPhotoLimit && photos.length >= normalizedMaxPhotos;
 
   useEffect(() => {
     if (navigator.mediaDevices?.enumerateDevices) {
@@ -251,7 +259,7 @@ export default function PhotoSession({
   const handleCapture = useCallback(() => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas || !ready) return;
+    if (!video || !canvas || !ready || isLimitReached) return;
 
     playBeep(880, 0.12);
 
@@ -268,14 +276,17 @@ export default function PhotoSession({
     ctx.restore();
 
     const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    setPhotos((prev) => [...prev, dataUrl]);
+    setPhotos((prev) => {
+      if (hasPhotoLimit && prev.length >= normalizedMaxPhotos) return prev;
+      return [...prev, dataUrl];
+    });
 
     setFlash(true);
     setTimeout(() => setFlash(false), 160);
-  }, [ready, facingMode]);
+  }, [ready, facingMode, isLimitReached, hasPhotoLimit, normalizedMaxPhotos]);
 
   const handleShutterClick = () => {
-    if (!ready || countdown !== null) return;
+    if (!ready || countdown !== null || isLimitReached) return;
 
     if (timerDuration === 0) {
       handleCapture();
@@ -310,14 +321,25 @@ export default function PhotoSession({
 
   const handleFileUpload = (e) => {
     const files = Array.from(e.target.files || []);
-    if (!files.length) return;
+    if (!files.length || isLimitReached) {
+      e.target.value = "";
+      return;
+    }
 
-    files.forEach((file) => {
+    const remainingCap = hasPhotoLimit
+      ? Math.max(0, normalizedMaxPhotos - photos.length)
+      : files.length;
+    const filesToRead = files.slice(0, remainingCap);
+
+    filesToRead.forEach((file) => {
       const reader = new FileReader();
       reader.onload = (event) => {
         const dataUrl = event.target?.result;
         if (dataUrl) {
-          setPhotos((prev) => [...prev, dataUrl]);
+          setPhotos((prev) => {
+            if (hasPhotoLimit && prev.length >= normalizedMaxPhotos) return prev;
+            return [...prev, dataUrl];
+          });
         }
       };
       reader.readAsDataURL(file);
@@ -327,6 +349,7 @@ export default function PhotoSession({
   };
 
   const handleAddDemoPhoto = () => {
+    if (isLimitReached) return;
     playBeep(700, 0.1);
     const canvas = document.createElement("canvas");
     canvas.width = 960;
@@ -363,7 +386,10 @@ export default function PhotoSession({
     ctx.fillText(`Jepretan #${count + 1} - ${theme.label}`, 480, 650);
 
     const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    setPhotos((prev) => [...prev, dataUrl]);
+    setPhotos((prev) => {
+      if (hasPhotoLimit && prev.length >= normalizedMaxPhotos) return prev;
+      return [...prev, dataUrl];
+    });
 
     setFlash(true);
     setTimeout(() => setFlash(false), 140);
@@ -398,6 +424,7 @@ export default function PhotoSession({
               type="button"
               className="booth-btn-secondary"
               style={styles.topUploadBtn}
+              disabled={isLimitReached}
               onClick={() => fileInputRef.current?.click()}
             >
               <IconUpload size={16} />
@@ -428,6 +455,10 @@ export default function PhotoSession({
             <p className="booth-subcopy" style={{ marginTop: 4 }}>
               {countdown !== null
                 ? `Tahan pose, jepret dalam ${countdown} detik…`
+                : isLimitReached
+                ? `Batas maksimal ${normalizedMaxPhotos} foto sudah tercapai. Hapus foto di samping kalau mau jepret lagi.`
+                : hasPhotoLimit
+                ? `Ambil minimal ${requiredShots} foto (maksimal ${normalizedMaxPhotos} foto).`
                 : `Ambil minimal ${requiredShots} foto. Bebas jepret lebih banyak buat cadangan.`}
             </p>
           </div>
@@ -510,6 +541,7 @@ export default function PhotoSession({
                       <button
                         type="button"
                         className="booth-btn-secondary"
+                        disabled={isLimitReached}
                         onClick={() => fileInputRef.current?.click()}
                       >
                         <IconUpload size={16} />
@@ -519,6 +551,7 @@ export default function PhotoSession({
                     <button
                       type="button"
                       className="booth-btn-secondary"
+                      disabled={isLimitReached}
                       onClick={handleAddDemoPhoto}
                     >
                       <IconImagePlus size={16} />
@@ -561,7 +594,9 @@ export default function PhotoSession({
                   <div style={styles.hudBar}>
                     {ready && <span style={styles.liveText}>Kamera aktif</span>}
                     <span style={styles.counterText} className="tabular-nums">
-                      {photos.length} / {requiredShots} foto
+                      {hasPhotoLimit
+                        ? `${photos.length} / ${normalizedMaxPhotos} foto`
+                        : `${photos.length} / ${requiredShots} foto`}
                     </span>
                   </div>
                 </>
@@ -589,9 +624,14 @@ export default function PhotoSession({
                     type="button"
                     className="booth-btn-secondary"
                     style={styles.sideControlBtn}
+                    disabled={isLimitReached}
                     onClick={handleAddDemoPhoto}
                     aria-label="Tambah foto contoh"
-                    title="Tambah foto contoh"
+                    title={
+                      isLimitReached
+                        ? `Batas maksimal ${normalizedMaxPhotos} foto tercapai`
+                        : "Tambah foto contoh"
+                    }
                   >
                     <IconImagePlus size={20} />
                   </button>
@@ -601,17 +641,28 @@ export default function PhotoSession({
                   type="button"
                   style={{
                     ...styles.shutterOuter,
-                    ...(ready ? {} : styles.shutterDisabled),
+                    ...(ready && !isLimitReached ? {} : styles.shutterDisabled),
                     ...(countdown !== null ? styles.shutterCounting : {}),
                   }}
                   onClick={handleShutterClick}
-                  disabled={!ready || countdown !== null}
-                  aria-label="Ambil foto"
+                  disabled={!ready || countdown !== null || isLimitReached}
+                  aria-label={
+                    isLimitReached
+                      ? `Batas maksimal ${normalizedMaxPhotos} foto tercapai`
+                      : "Ambil foto"
+                  }
+                  title={
+                    isLimitReached
+                      ? `Batas maksimal ${normalizedMaxPhotos} foto tercapai`
+                      : "Ambil foto"
+                  }
                   className="btn-interactive"
                 >
                   <span style={styles.shutterInner} className="tabular-nums">
                     {countdown !== null
                       ? countdown
+                      : isLimitReached
+                      ? "Maks"
                       : timerDuration > 0
                       ? `${timerDuration}d`
                       : ""}
@@ -625,9 +676,14 @@ export default function PhotoSession({
                     type="button"
                     className="booth-btn-secondary"
                     style={styles.sideControlBtn}
+                    disabled={isLimitReached}
                     onClick={() => fileInputRef.current?.click()}
                     aria-label="Unggah foto dari perangkat"
-                    title="Unggah foto"
+                    title={
+                      isLimitReached
+                        ? `Batas maksimal ${normalizedMaxPhotos} foto tercapai`
+                        : "Unggah foto"
+                    }
                   >
                     <IconUpload size={20} />
                   </button>
@@ -641,7 +697,9 @@ export default function PhotoSession({
             <div style={styles.reelHeader}>
               <h2 style={styles.reelTitle}>Hasil jepretan</h2>
               <span style={styles.reelCount} className="tabular-nums">
-                {photos.length} tersimpan
+                {hasPhotoLimit
+                  ? `${photos.length} / ${normalizedMaxPhotos} foto`
+                  : `${photos.length} tersimpan`}
               </span>
             </div>
 
@@ -673,6 +731,13 @@ export default function PhotoSession({
                     </span>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {isLimitReached && (
+              <div style={styles.limitNotice}>
+                Batas maksimal {normalizedMaxPhotos} foto tercapai. Hapus salah
+                satu foto kalau mau jepret lagi.
               </div>
             )}
 
@@ -1035,6 +1100,16 @@ const styles = {
     fontWeight: 700,
     color: "#FFFFFF",
     textShadow: "0 1px 4px rgba(0,0,0,0.85)",
+  },
+  limitNotice: {
+    padding: "10px 12px",
+    borderRadius: 10,
+    background: "rgba(255, 202, 58, 0.12)",
+    border: "1px solid rgba(255, 202, 58, 0.35)",
+    color: "var(--booth-accent)",
+    fontSize: 12.5,
+    fontWeight: 600,
+    lineHeight: 1.45,
   },
   finishBtn: {
     width: "100%",

@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   boothName: "Photobox",
   logoUrl: null,
   mode: "normal",
+  maxPhotos: 15,
 };
 
 const DEFAULT_LAYOUTS = [
@@ -348,7 +349,19 @@ export function sanitizeSettings(raw) {
 
   const mode = input.mode === "kiosk" ? "kiosk" : "normal";
 
-  return { boothName, logoUrl, mode };
+  let maxPhotos = DEFAULT_SETTINGS.maxPhotos;
+  if (
+    input.maxPhotos !== undefined &&
+    input.maxPhotos !== null &&
+    input.maxPhotos !== ""
+  ) {
+    const parsed = Number(input.maxPhotos);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      maxPhotos = Math.floor(parsed);
+    }
+  }
+
+  return { boothName, logoUrl, mode, maxPhotos };
 }
 
 export async function getSettings() {

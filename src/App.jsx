@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import IdleScreen from "./components/IdleScreen.jsx";
 import LayoutPicker from "./components/LayoutPicker.jsx";
 import BackgroundPicker from "./components/BackgroundPicker.jsx";
@@ -13,6 +13,8 @@ import { BoothResetContext } from "./components/BoothTopbar.jsx";
 import { createLogger } from "./utils/logger.js";
 
 const log = createLogger("App");
+const IDLE_TIMEOUT_SECONDS = 150;
+const IDLE_TIMEOUT_MS = IDLE_TIMEOUT_SECONDS * 1000;
 const AdminPanel = React.lazy(() => import("./components/AdminPanel.jsx"));
 
 /**
@@ -47,6 +49,7 @@ export default function App() {
     boothName: "Photobox",
     logoUrl: null,
     mode: "normal",
+    maxPhotos: 15,
   });
 
   const loadBoothSettings = async () => {
@@ -55,6 +58,14 @@ export default function App() {
       if (!res.ok) return;
       const data = await res.json();
       if (data && typeof data === "object") {
+        const parsedMax = Number(data.maxPhotos);
+        const maxPhotos =
+          data.maxPhotos !== undefined &&
+          data.maxPhotos !== null &&
+          Number.isFinite(parsedMax) &&
+          parsedMax >= 0
+            ? Math.floor(parsedMax)
+            : 15;
         setBoothSettings({
           boothName:
             typeof data.boothName === "string" && data.boothName.trim()
@@ -62,6 +73,7 @@ export default function App() {
               : "Photobox",
           logoUrl: typeof data.logoUrl === "string" && data.logoUrl ? data.logoUrl : null,
           mode: data.mode === "kiosk" ? "kiosk" : "normal",
+          maxPhotos,
         });
       }
     } catch (err) {
@@ -91,31 +103,86 @@ export default function App() {
     setScreen("idle");
   };
 
+  const idleSecondsRef = useRef(IDLE_TIMEOUT_SECONDS);
+  const idleListenersRef = useRef(new Set());
+  const resetSessionRef = useRef(resetSession);
+  resetSessionRef.current = resetSession;
+
+  const notifyIdleSeconds = useCallback((nextSeconds) => {
+    if (idleSecondsRef.current === nextSeconds) return;
+    idleSecondsRef.current = nextSeconds;
+    idleListenersRef.current.forEach((listener) => listener(nextSeconds));
+  }, []);
+
   // Inactivity timeout untuk photobox kiosk (kembali ke idle jika ditinggal)
   useEffect(() => {
-    if (screen === "idle" || adminToken) return;
+    if (screen === "idle" || adminToken) {
+      notifyIdleSeconds(IDLE_TIMEOUT_SECONDS);
+      return;
+    }
 
-    let timeoutId;
-    const resetTimer = () => {
-      clearTimeout(timeoutId);
-      // 150 detik tanpa aktivitas -> kembali ke idle
-      timeoutId = setTimeout(() => {
-        log.warn("Inactivity timeout (150s) reached, returning to idle", {
+    let lastActivityAt = Date.now();
+    let timedOut = false;
+    notifyIdleSeconds(IDLE_TIMEOUT_SECONDS);
+
+    const handleUserActivity = () => {
+      if (timedOut) return;
+      lastActivityAt = Date.now();
+      notifyIdleSeconds(IDLE_TIMEOUT_SECONDS);
+    };
+
+    const intervalId = setInterval(() => {
+      if (timedOut) return;
+      const elapsedMs = Date.now() - lastActivityAt;
+      const remaining = Math.max(
+        0,
+        Math.ceil((IDLE_TIMEOUT_MS - elapsedMs) / 1000)
+      );
+      notifyIdleSeconds(remaining);
+      if (remaining <= 0) {
+        timedOut = true;
+        clearInterval(intervalId);
+        log.warn(`Inactivity timeout (${IDLE_TIMEOUT_SECONDS}s) reached, returning to idle`, {
           screen,
         });
-        resetSession("inactivity-timeout");
-      }, 150000);
-    };
+        resetSessionRef.current("inactivity-timeout");
+      }
+    }, 250);
 
-    const events = ["mousedown", "touchstart", "keydown", "scroll"];
-    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
-    resetTimer();
+    const events = [
+      "pointerdown",
+      "mousedown",
+      "mousemove",
+      "touchstart",
+      "touchmove",
+      "keydown",
+      "scroll",
+      "wheel",
+    ];
+    events.forEach((ev) =>
+      window.addEventListener(ev, handleUserActivity, { passive: true })
+    );
 
     return () => {
-      clearTimeout(timeoutId);
-      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+      clearInterval(intervalId);
+      events.forEach((ev) => window.removeEventListener(ev, handleUserActivity));
     };
-  }, [screen, adminToken]);
+  }, [screen, adminToken, notifyIdleSeconds]);
+
+  const boothResetContextValue = useMemo(
+    () => ({
+      onReset: () => resetSessionRef.current("header-reset"),
+      getIdleSeconds: () => idleSecondsRef.current,
+      subscribeIdleSeconds: (listener) => {
+        idleListenersRef.current.add(listener);
+        listener(idleSecondsRef.current);
+        return () => {
+          idleListenersRef.current.delete(listener);
+        };
+      },
+    }),
+    []
+  );
 
   const handlePrint = () => {
     log.info("Triggering browser print dialog", { sessionName });
@@ -187,6 +254,7 @@ export default function App() {
         return (
           <PhotoSession
             requiredShots={selectedLayout?.requiredShots ?? 1}
+            maxPhotos={boothSettings.maxPhotos}
             initialPhotos={rawPhotos}
             hideBackgroundStep={skipBg}
             kioskMode={isKioskMode}
@@ -204,6 +272,7 @@ export default function App() {
           <SelectBest
             allPhotos={rawPhotos}
             requiredShots={selectedLayout?.requiredShots ?? 1}
+            maxPhotos={boothSettings.maxPhotos}
             layout={selectedLayout}
             background={selectedBackground}
             kioskMode={isKioskMode}
@@ -288,7 +357,7 @@ export default function App() {
 
   return (
     <>
-      <BoothResetContext.Provider value={() => resetSession("header-reset")}>
+      <BoothResetContext.Provider value={boothResetContextValue}>
         {renderScreen()}
       </BoothResetContext.Provider>
 

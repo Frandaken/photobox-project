@@ -317,6 +317,7 @@ app.put("/api/admin/settings", requireAdminAuth, async (req, res) => {
     boothName: saved.boothName,
     hasLogo: Boolean(saved.logoUrl),
     mode: saved.mode,
+    maxPhotos: saved.maxPhotos,
   });
   res.json({ saved: true, settings: saved });
 });
