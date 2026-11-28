@@ -1,6 +1,7 @@
 import React from "react";
 import { IconCamera } from "./BoothIcons.jsx";
 import PWAInstallButton from "./PWAInstallButton.jsx";
+import IdleBubblesCanvas from "./IdleBubblesCanvas.jsx";
 
 export default function IdleScreen({ onStart, settings }) {
   const boothName =
@@ -27,7 +28,9 @@ export default function IdleScreen({ onStart, settings }) {
         }
       }}
     >
-      {/* Clean brand top bar with kiosk install action (hidden once installed) */}
+      <IdleBubblesCanvas />
+
+      {/* Quiet brand bar */}
       <div style={styles.brandBar}>
         <div style={styles.brandIdentity}>
           {logoUrl && (
@@ -42,15 +45,15 @@ export default function IdleScreen({ onStart, settings }) {
         <PWAInstallButton />
       </div>
 
-      {/* Split Hero Stage — single orchestrated reveal */}
-      <div className="booth-idle-grid hero-reveal">
-        {/* Left: Direct playful welcome & single primary CTA */}
+      {/* Split Hero Stage — single reveal, quiet left column, one bold physical anchor on right */}
+      <div className="booth-idle-grid hero-reveal" style={styles.stageLayer}>
+        {/* Left: Quiet, direct invitation and single action */}
         <section style={styles.copyCol}>
           <h1 className="booth-heading" style={styles.headline}>
             Siap gaya di depan kamera?
           </h1>
           <p style={styles.lead}>
-            Pilih strip favoritmu, jepret pose terbaik, tempel stiker seru, lalu
+            Pilih frame favoritmu, jepret pose terbaik, tambah stiker seru, lalu
             bawa pulang hasilnya lewat QR atau langsung cetak.
           </p>
 
@@ -73,69 +76,153 @@ export default function IdleScreen({ onStart, settings }) {
           </div>
         </section>
 
-        {/* Right: Focal Visual Anchor — Tactile Physical Photo Strips */}
+        {/* Right: Single bold focal point — physical photobox print dispenser slot + 3-strip fanned print spread */}
         <section style={styles.visualCol} aria-hidden="true">
-          <div style={styles.stripStage}>
-            {/* Back strip (own independent bobbing animation) */}
-            <div className="idle-strip-back" style={styles.stripBack}>
-              <div style={{ ...styles.stripFrame, background: "#38BDF8" }}>
-                <svg viewBox="0 0 120 84" style={styles.poseSvg}>
-                  <circle cx="46" cy="36" r="15" fill="#13151F" />
-                  <path d="M22 84 C22 58 70 58 70 84 Z" fill="#13151F" />
-                  <circle cx="80" cy="40" r="13" fill="#FFCA3A" />
-                  <path d="M60 84 C60 62 100 62 100 84 Z" fill="#FFCA3A" />
-                </svg>
+          <div style={styles.dispenserStage}>
+            {/* Physical recessed print slot housing */}
+            <div style={styles.slotHousing}>
+              <div style={styles.slotBevel}>
+                <div style={styles.slotAperture} />
               </div>
-              <div style={{ ...styles.stripFrame, background: "#34D399" }}>
-                <svg viewBox="0 0 120 84" style={styles.poseSvg}>
-                  <circle cx="60" cy="34" r="16" fill="#13151F" />
-                  <path d="M32 84 C32 56 88 56 88 84 Z" fill="#13151F" />
-                  <circle cx="86" cy="24" r="7" fill="#F7F8FA" />
-                </svg>
-              </div>
-              <div style={{ ...styles.stripFrame, background: "#A78BFA" }}>
-                <svg viewBox="0 0 120 84" style={styles.poseSvg}>
-                  <circle cx="44" cy="38" r="14" fill="#13151F" />
-                  <path d="M22 84 C22 60 66 60 66 84 Z" fill="#13151F" />
-                  <circle cx="78" cy="35" r="15" fill="#FF5D8F" />
-                  <path d="M54 84 C54 58 102 58 102 84 Z" fill="#FF5D8F" />
-                </svg>
-              </div>
-              <div style={styles.stripFooter}>
-                <span style={styles.stripMark}>{boothName}</span>
-                <span style={styles.stripNum} className="tabular-nums">02</span>
+              <div style={styles.slotIndicatorRow}>
+                <span style={styles.slotIndicatorDot} />
+                <span style={styles.slotCaption}>Hasil cetak</span>
               </div>
             </div>
 
-            {/* Front hero strip (own independent bobbing animation) */}
-            <div className="idle-strip-front" style={styles.stripFront}>
-              <div style={{ ...styles.stripFrame, background: "#FFCA3A" }}>
-                <svg viewBox="0 0 140 96" style={styles.poseSvg}>
-                  <circle cx="52" cy="40" r="18" fill="#13151F" />
-                  <path d="M24 96 C24 65 80 65 80 96 Z" fill="#13151F" />
-                  <circle cx="94" cy="45" r="15" fill="#FF5D8F" />
-                  <path d="M68 96 C68 68 120 68 120 96 Z" fill="#FF5D8F" />
-                  <path d="M104 20 L108 12 L112 20 L120 24 L112 28 L108 36 L104 28 L96 24 Z" fill="#F7F8FA" />
-                </svg>
+            {/* 3-strip fanned spread emerging below the dispenser slot */}
+            <div style={styles.stripFan}>
+              {/* Back-left strip (cool palette) */}
+              <div style={styles.stripLeft}>
+                <div style={{ ...styles.stripFrame, background: "#38BDF8" }}>
+                  <svg viewBox="0 0 120 84" style={styles.poseSvg}>
+                    <circle cx="44" cy="36" r="15" fill="#13151F" />
+                    <path d="M20 84 C20 58 68 58 68 84 Z" fill="#13151F" />
+                    <circle cx="80" cy="40" r="13" fill="#FFCA3A" />
+                    <path d="M60 84 C60 62 100 62 100 84 Z" fill="#FFCA3A" />
+                  </svg>
+                </div>
+                <div style={{ ...styles.stripFrame, background: "#A78BFA" }}>
+                  <svg viewBox="0 0 120 84" style={styles.poseSvg}>
+                    <circle cx="60" cy="34" r="16" fill="#13151F" />
+                    <path d="M32 84 C32 56 88 56 88 84 Z" fill="#13151F" />
+                    <circle cx="86" cy="24" r="6.5" fill="#F7F8FA" />
+                  </svg>
+                </div>
+                <div style={{ ...styles.stripFrame, background: "#34D399" }}>
+                  <svg viewBox="0 0 120 84" style={styles.poseSvg}>
+                    <circle cx="45" cy="38" r="14" fill="#13151F" />
+                    <path d="M22 84 C22 60 68 60 68 84 Z" fill="#13151F" />
+                    <circle cx="78" cy="35" r="15" fill="#FF5D8F" />
+                    <path d="M54 84 C54 58 102 58 102 84 Z" fill="#FF5D8F" />
+                  </svg>
+                </div>
+                <div style={styles.stripFooter}>
+                  <span style={styles.stripMark}>{boothName}</span>
+                </div>
               </div>
-              <div style={{ ...styles.stripFrame, background: "#FF5D8F" }}>
-                <svg viewBox="0 0 140 96" style={styles.poseSvg}>
-                  <circle cx="70" cy="38" r="19" fill="#13151F" />
-                  <path d="M36 96 C36 62 104 62 104 96 Z" fill="#13151F" />
-                  <rect x="96" y="22" width="16" height="16" rx="4" transform="rotate(14 104 30)" fill="#FFCA3A" />
-                </svg>
+
+              {/* Back-right strip (warm/playful palette) */}
+              <div style={styles.stripRight}>
+                <div style={{ ...styles.stripFrame, background: "#FF5D8F" }}>
+                  <svg viewBox="0 0 120 84" style={styles.poseSvg}>
+                    <circle cx="60" cy="35" r="16" fill="#13151F" />
+                    <path d="M32 84 C32 56 88 56 88 84 Z" fill="#13151F" />
+                    <path
+                      d="M88 18 L91 12 L94 18 L100 21 L94 24 L91 30 L88 24 L82 21 Z"
+                      fill="#FFCA3A"
+                    />
+                  </svg>
+                </div>
+                <div style={{ ...styles.stripFrame, background: "#1C2030" }}>
+                  <svg viewBox="0 0 120 84" style={styles.poseSvg}>
+                    <circle cx="44" cy="38" r="14" fill="#34D399" />
+                    <path d="M20 84 C20 60 68 60 68 84 Z" fill="#34D399" />
+                    <circle cx="78" cy="36" r="14" fill="#FFCA3A" />
+                    <path d="M56 84 C56 60 100 60 100 84 Z" fill="#FFCA3A" />
+                  </svg>
+                </div>
+                <div style={{ ...styles.stripFrame, background: "#FFCA3A" }}>
+                  <svg viewBox="0 0 120 84" style={styles.poseSvg}>
+                    <circle cx="60" cy="37" r="16" fill="#13151F" />
+                    <path d="M32 84 C32 58 88 58 88 84 Z" fill="#13151F" />
+                    <circle cx="34" cy="24" r="6" fill="#FF5D8F" />
+                  </svg>
+                </div>
+                <div style={styles.stripFooter}>
+                  <span style={styles.stripMark}>{boothName}</span>
+                </div>
               </div>
-              <div style={{ ...styles.stripFrame, background: "#1C2030" }}>
-                <svg viewBox="0 0 140 96" style={styles.poseSvg}>
-                  <circle cx="54" cy="42" r="17" fill="#34D399" />
-                  <path d="M26 96 C26 66 82 66 82 96 Z" fill="#34D399" />
-                  <circle cx="92" cy="40" r="16" fill="#FFCA3A" />
-                  <path d="M66 96 C66 65 118 65 118 96 Z" fill="#FFCA3A" />
+
+              {/* Center hero photo strip with applied stickers on the print itself */}
+              <div style={styles.stripCenter}>
+                <div style={{ ...styles.stripFrame, background: "#FFCA3A" }}>
+                  <svg viewBox="0 0 140 96" style={styles.poseSvg}>
+                    <circle cx="52" cy="40" r="18" fill="#13151F" />
+                    <path d="M24 96 C24 65 80 65 80 96 Z" fill="#13151F" />
+                    <circle cx="94" cy="45" r="15" fill="#FF5D8F" />
+                    <path d="M68 96 C68 68 120 68 120 96 Z" fill="#FF5D8F" />
+                    <path
+                      d="M104 20 L108 12 L112 20 L120 24 L112 28 L108 36 L104 28 L96 24 Z"
+                      fill="#F7F8FA"
+                    />
+                  </svg>
+                </div>
+                <div style={{ ...styles.stripFrame, background: "#FF5D8F" }}>
+                  <svg viewBox="0 0 140 96" style={styles.poseSvg}>
+                    <circle cx="70" cy="38" r="19" fill="#13151F" />
+                    <path d="M36 96 C36 62 104 62 104 96 Z" fill="#13151F" />
+                    <rect
+                      x="96"
+                      y="22"
+                      width="16"
+                      height="16"
+                      rx="4"
+                      transform="rotate(14 104 30)"
+                      fill="#FFCA3A"
+                    />
+                  </svg>
+                </div>
+                <div style={{ ...styles.stripFrame, background: "#1C2030" }}>
+                  <svg viewBox="0 0 140 96" style={styles.poseSvg}>
+                    <circle cx="54" cy="42" r="17" fill="#34D399" />
+                    <path d="M26 96 C26 66 82 66 82 96 Z" fill="#34D399" />
+                    <circle cx="92" cy="40" r="16" fill="#FFCA3A" />
+                    <path d="M66 96 C66 65 118 65 118 96 Z" fill="#FFCA3A" />
+                  </svg>
+                </div>
+
+                {/* Real photobooth stickers stuck right onto the printed strip */}
+                <svg
+                  viewBox="0 0 36 36"
+                  style={styles.stripStickerStar}
+                  fill="none"
+                >
+                  <path
+                    d="M18 2 L22 13 L34 14 L25 22 L27 34 L18 28 L9 34 L11 22 L2 14 L14 13 Z"
+                    fill="#FFCA3A"
+                    stroke="#13151F"
+                    strokeWidth="2.2"
+                    strokeLinejoin="round"
+                  />
                 </svg>
-              </div>
-              <div style={styles.stripFooter}>
-                <span style={styles.stripMark}>{boothName}</span>
-                <span style={styles.stripNum} className="tabular-nums">01</span>
+                <svg
+                  viewBox="0 0 36 36"
+                  style={styles.stripStickerHeart}
+                  fill="none"
+                >
+                  <path
+                    d="M18 31 C8 23 3 17 3 11 C3 6.5 6.5 3 11 3 C14.2 3 16.8 5 18 7.5 C19.2 5 21.8 3 25 3 C29.5 3 33 6.5 33 11 C33 17 28 23 18 31 Z"
+                    fill="#FF5D8F"
+                    stroke="#13151F"
+                    strokeWidth="2.2"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+
+                <div style={styles.stripFooter}>
+                  <span style={styles.stripMark}>{boothName}</span>
+                </div>
               </div>
             </div>
           </div>
@@ -150,8 +237,14 @@ const styles = {
     cursor: "pointer",
     position: "relative",
     overflow: "hidden",
+    /* Subtle dark photobox velvet curtain pleat texture (painted once, 0% idle GPU) */
+    backgroundColor: "var(--booth-canvas)",
+    backgroundImage:
+      "repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0px, rgba(255, 255, 255, 0.018) 2px, transparent 2px, transparent 44px)",
   },
   brandBar: {
+    position: "relative",
+    zIndex: 1,
     width: "100%",
     maxWidth: 1120,
     margin: "0 auto",
@@ -160,6 +253,10 @@ const styles = {
     alignItems: "center",
     justifyContent: "space-between",
     gap: 12,
+  },
+  stageLayer: {
+    position: "relative",
+    zIndex: 1,
   },
   brandIdentity: {
     display: "flex",
@@ -225,44 +322,117 @@ const styles = {
     display: "flex",
     justifyContent: "center",
     alignItems: "center",
-    padding: "12px 0",
+    padding: "8px 0",
   },
-  stripStage: {
+  dispenserStage: {
     position: "relative",
-    width: "min(340px, 84vw)",
-    height: "min(450px, 62vh)",
-    minHeight: 360,
+    width: "min(410px, 90vw)",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+  },
+  slotHousing: {
+    width: "100%",
+    maxWidth: 340,
+    padding: "12px 16px 10px",
+    borderRadius: 16,
+    background: "var(--booth-surface)",
+    border: "1.5px solid var(--booth-border-strong)",
+    boxShadow: "0 8px 18px rgba(0, 0, 0, 0.36)",
+    display: "flex",
+    flexDirection: "column",
+    gap: 8,
+    position: "relative",
+    zIndex: 5,
+  },
+  slotBevel: {
+    width: "100%",
+    padding: 5,
+    borderRadius: 10,
+    background: "#0B0D14",
+    border: "1px solid var(--booth-border)",
+  },
+  slotAperture: {
+    width: "100%",
+    height: 10,
+    borderRadius: 5,
+    background: "#05060A",
+    borderBottom: "1px solid rgba(255, 255, 255, 0.08)",
+  },
+  slotIndicatorRow: {
     display: "flex",
     alignItems: "center",
-    justifyContent: "center",
+    justifyContent: "space-between",
+    padding: "0 2px",
   },
-  stripBack: {
+  slotIndicatorDot: {
+    width: 8,
+    height: 8,
+    borderRadius: "50%",
+    background: "var(--booth-mint)",
+  },
+  slotCaption: {
+    fontSize: 12,
+    fontWeight: 600,
+    color: "var(--booth-muted)",
+  },
+  stripFan: {
+    position: "relative",
+    width: "100%",
+    height: 418,
+    marginTop: -12,
+    display: "flex",
+    justifyContent: "center",
+    alignItems: "flex-start",
+  },
+  stripLeft: {
     position: "absolute",
-    width: 176,
+    top: 22,
+    left: "50%",
+    width: 158,
+    padding: "10px 10px 14px",
+    background: "#DCE1ED",
+    borderRadius: 8,
+    boxShadow: "0 8px 16px rgba(0, 0, 0, 0.36)",
+    transform: "translateX(-124%) rotate(-9deg)",
+    display: "flex",
+    flexDirection: "column",
+    gap: 8,
+    zIndex: 1,
+  },
+  stripRight: {
+    position: "absolute",
+    top: 26,
+    left: "50%",
+    width: 158,
+    padding: "10px 10px 14px",
+    background: "#E8ECF4",
+    borderRadius: 8,
+    boxShadow: "0 8px 16px rgba(0, 0, 0, 0.36)",
+    transform: "translateX(24%) rotate(8deg)",
+    display: "flex",
+    flexDirection: "column",
+    gap: 8,
+    zIndex: 2,
+  },
+  stripCenter: {
+    position: "relative",
+    marginTop: 6,
+    width: 186,
     padding: "12px 12px 16px",
-    background: "#E6E9F2",
-    borderRadius: 10,
-    boxShadow: "0 18px 40px rgba(0, 0, 0, 0.45)",
+    background: "var(--booth-paper)",
+    borderRadius: 9,
+    boxShadow: "0 12px 24px rgba(0, 0, 0, 0.46)",
+    transform: "rotate(-2deg)",
     display: "flex",
     flexDirection: "column",
     gap: 9,
-  },
-  stripFront: {
-    position: "relative",
-    zIndex: 2,
-    width: 196,
-    padding: "13px 13px 18px",
-    background: "var(--booth-paper)",
-    borderRadius: 10,
-    boxShadow: "0 24px 54px rgba(0, 0, 0, 0.55)",
-    display: "flex",
-    flexDirection: "column",
-    gap: 10,
+    zIndex: 3,
   },
   stripFrame: {
     width: "100%",
     aspectRatio: "4 / 3",
-    borderRadius: 5,
+    borderRadius: 4,
     overflow: "hidden",
     display: "flex",
     alignItems: "flex-end",
@@ -273,10 +443,28 @@ const styles = {
     height: "100%",
     display: "block",
   },
+  stripStickerStar: {
+    position: "absolute",
+    top: 86,
+    right: -13,
+    width: 32,
+    height: 32,
+    transform: "rotate(12deg)",
+    pointerEvents: "none",
+  },
+  stripStickerHeart: {
+    position: "absolute",
+    bottom: 66,
+    left: -13,
+    width: 30,
+    height: 30,
+    transform: "rotate(-14deg)",
+    pointerEvents: "none",
+  },
   stripFooter: {
     display: "flex",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "center",
     paddingTop: 4,
     color: "var(--booth-ink-on-paper)",
   },
@@ -288,11 +476,6 @@ const styles = {
     overflow: "hidden",
     textOverflow: "ellipsis",
     whiteSpace: "nowrap",
-    maxWidth: 124,
-  },
-  stripNum: {
-    fontSize: 12,
-    fontWeight: 600,
-    color: "#5A627A",
+    maxWidth: 140,
   },
 };

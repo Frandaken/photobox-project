@@ -1127,8 +1127,7 @@ const styles = {
     left: 0,
     pointerEvents: "none",
     zIndex: 9998,
-    willChange: "transform",
-    filter: "drop-shadow(0 12px 24px rgba(0, 0, 0, 0.5))",
+    opacity: 0.92,
   },
   dragGhostImg: {
     width: "100%",

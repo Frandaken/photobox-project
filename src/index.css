@@ -1,3 +1,4 @@
+/* Design constitution: see /docs/frontend-design-skill.md (subject-grounded, quiet chrome, single focal anchor, sentence case, zero idle GPU animations) */
 :root {
   /* Playful Dark Booth Palette (60-30-10) */
   --booth-canvas: #13151F;
@@ -148,8 +149,7 @@ input:focus-visible,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  background: rgba(19, 21, 31, 0.9);
-  backdrop-filter: blur(10px);
+  background: #13151F;
   border-bottom: 1px solid var(--booth-border);
 }
 
@@ -336,8 +336,7 @@ input:focus-visible,
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(10, 12, 18, 0.78);
-  backdrop-filter: blur(8px);
+  background: rgba(10, 12, 18, 0.86);
 }
 
 .booth-confirm-card {
@@ -347,7 +346,7 @@ input:focus-visible,
   border: 1.5px solid var(--booth-border-strong);
   border-radius: 22px;
   padding: 24px;
-  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.5);
   color: var(--booth-paper);
   font-family: var(--font-body);
 }
@@ -802,37 +801,13 @@ input:focus-visible,
   transform: scale(0.94);
 }
 
-@keyframes idleStripBobFront {
-  0%, 100% {
-    transform: translate(-36px, 10px) rotate(-5deg);
-  }
-  50% {
-    transform: translate(-36px, -4px) rotate(-3.4deg);
-  }
-}
-
-@keyframes idleStripBobBack {
-  0%, 100% {
-    transform: translate(52px, -14px) rotate(7deg);
-  }
-  38% {
-    transform: translate(56px, -2px) rotate(8.8deg);
-  }
-  72% {
-    transform: translate(49px, -22px) rotate(5.8deg);
-  }
-}
-
+/* Static tilted photo strips on idle screen (zero continuous GPU compositing) */
 .idle-strip-front {
   transform: translate(-36px, 10px) rotate(-5deg);
-  animation: idleStripBobFront 4.6s ease-in-out infinite;
-  will-change: transform;
 }
 
 .idle-strip-back {
   transform: translate(52px, -14px) rotate(7deg);
-  animation: idleStripBobBack 5.8s ease-in-out -1.8s infinite;
-  will-change: transform;
 }
 
 /* ============================================================
@@ -2325,8 +2300,7 @@ input:focus-visible,
   position: fixed;
   inset: 0;
   z-index: 10020;
-  background: rgba(8, 10, 15, 0.78);
-  backdrop-filter: blur(6px);
+  background: rgba(8, 10, 15, 0.86);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2343,7 +2317,7 @@ input:focus-visible,
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.5);
   animation: heroReveal 0.2s var(--ease-snappy) both;
 }
 

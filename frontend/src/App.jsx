@@ -1,12 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import IdleScreen from "./components/IdleScreen.jsx";
-import LayoutPicker from "./components/LayoutPicker.jsx";
-import BackgroundPicker from "./components/BackgroundPicker.jsx";
-import PhotoSession from "./components/PhotoSession.jsx";
-import SelectBest from "./components/SelectBest.jsx";
-import StickerOverlay from "./components/StickerOverlay.jsx";
-import DigitalCopy from "./components/DigitalCopy.jsx";
-import Done from "./components/Done.jsx";
 import AdminLockButton from "./components/AdminLockButton.jsx";
 import OfflineIndicator from "./components/OfflineIndicator.jsx";
 import { BoothResetContext } from "./components/BoothTopbar.jsx";
@@ -15,6 +8,23 @@ import { createLogger } from "./utils/logger.js";
 const log = createLogger("App");
 const IDLE_TIMEOUT_SECONDS = 150;
 const IDLE_TIMEOUT_MS = IDLE_TIMEOUT_SECONDS * 1000;
+
+// Lazy-load tiap layar sesi agar bundle awal (IdleScreen) ringan & cepat dibuka
+const loadLayoutPicker = () => import("./components/LayoutPicker.jsx");
+const loadBackgroundPicker = () => import("./components/BackgroundPicker.jsx");
+const loadPhotoSession = () => import("./components/PhotoSession.jsx");
+const loadSelectBest = () => import("./components/SelectBest.jsx");
+const loadStickerOverlay = () => import("./components/StickerOverlay.jsx");
+const loadDigitalCopy = () => import("./components/DigitalCopy.jsx");
+const loadDone = () => import("./components/Done.jsx");
+
+const LayoutPicker = React.lazy(loadLayoutPicker);
+const BackgroundPicker = React.lazy(loadBackgroundPicker);
+const PhotoSession = React.lazy(loadPhotoSession);
+const SelectBest = React.lazy(loadSelectBest);
+const StickerOverlay = React.lazy(loadStickerOverlay);
+const DigitalCopy = React.lazy(loadDigitalCopy);
+const Done = React.lazy(loadDone);
 const AdminPanel = React.lazy(() => import("./components/AdminPanel.jsx"));
 
 /**
@@ -147,14 +157,12 @@ export default function App() {
         });
         resetSessionRef.current("inactivity-timeout");
       }
-    }, 250);
+    }, 1000);
 
     const events = [
       "pointerdown",
       "mousedown",
-      "mousemove",
       "touchstart",
-      "touchmove",
       "keydown",
       "scroll",
       "wheel",
@@ -183,6 +191,28 @@ export default function App() {
     }),
     []
   );
+
+  // Prefetch layar berikutnya secara senyap agar perpindahan tahap tetap instan
+  useEffect(() => {
+    const nextLoaders = {
+      idle: [loadLayoutPicker],
+      layout: [loadBackgroundPicker, loadPhotoSession],
+      background: [loadPhotoSession],
+      session: [loadSelectBest],
+      selectBest: [loadStickerOverlay],
+      stickers: [loadDigitalCopy, loadDone],
+      digitalCopy: [loadDone],
+    }[screen];
+    if (!nextLoaders?.length) return;
+
+    const timer = setTimeout(() => {
+      nextLoaders.forEach((load) => {
+        load().catch(() => {});
+      });
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [screen]);
 
   const handlePrint = () => {
     log.info("Triggering browser print dialog", { sessionName });
@@ -358,7 +388,24 @@ export default function App() {
   return (
     <>
       <BoothResetContext.Provider value={boothResetContextValue}>
-        {renderScreen()}
+        <React.Suspense
+          fallback={
+            <div
+              className="booth-screen"
+              style={{
+                alignItems: "center",
+                justifyContent: "center",
+                color: "var(--booth-muted)",
+                fontSize: 14,
+                fontWeight: 600,
+              }}
+            >
+              Memuat…
+            </div>
+          }
+        >
+          {renderScreen()}
+        </React.Suspense>
       </BoothResetContext.Provider>
 
       {adminToken ? (
