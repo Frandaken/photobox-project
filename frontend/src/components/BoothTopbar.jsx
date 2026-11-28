@@ -14,7 +14,16 @@ const STEPS = [
  * Shared top navigation bar for the 6-step photobox guest sequence.
  * Numbering is used deliberately because the booth flow is a strict linear process.
  */
-export default function BoothTopbar({ currentStep, onBack, rightSlot = null }) {
+export default function BoothTopbar({
+  currentStep,
+  onBack,
+  rightSlot = null,
+  hideBackgroundStep = false,
+}) {
+  const visibleSteps = hideBackgroundStep
+    ? STEPS.filter((s) => s.num !== 2)
+    : STEPS;
+
   return (
     <header className="booth-topbar">
       {onBack ? (
@@ -27,7 +36,7 @@ export default function BoothTopbar({ currentStep, onBack, rightSlot = null }) {
       )}
 
       <nav className="booth-stepper" aria-label="Tahap sesi foto">
-        {STEPS.map((step) => {
+        {visibleSteps.map((step, idx) => {
           const isActive = step.num === currentStep;
           const isDone = step.num < currentStep;
           return (
@@ -36,7 +45,7 @@ export default function BoothTopbar({ currentStep, onBack, rightSlot = null }) {
               className={`booth-step-item${isActive ? " is-active" : ""}${isDone ? " is-done" : ""}`}
               aria-current={isActive ? "step" : undefined}
             >
-              <span className="booth-step-num">{step.num}</span>
+              <span className="booth-step-num">{idx + 1}</span>
               <span className="booth-step-label">{step.label}</span>
             </div>
           );

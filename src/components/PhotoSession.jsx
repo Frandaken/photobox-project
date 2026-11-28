@@ -34,7 +34,12 @@ function playBeep(freq = 600, duration = 0.08) {
   } catch {}
 }
 
-export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
+export default function PhotoSession({
+  requiredShots = 3,
+  hideBackgroundStep = false,
+  onFinish,
+  onBack,
+}) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -380,6 +385,7 @@ export default function PhotoSession({ requiredShots = 3, onFinish, onBack }) {
       <BoothTopbar
         currentStep={3}
         onBack={onBack}
+        hideBackgroundStep={hideBackgroundStep}
         rightSlot={
           <button
             type="button"

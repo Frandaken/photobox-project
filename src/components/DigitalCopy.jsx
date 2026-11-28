@@ -166,7 +166,13 @@ export default function DigitalCopy({
 
   return (
     <div className="booth-screen">
-      <BoothTopbar currentStep={6} onBack={onBack} />
+      <BoothTopbar
+        currentStep={6}
+        onBack={onBack}
+        hideBackgroundStep={Boolean(
+          layout?.frameOverlayUrl && layout?.useBackground === false
+        )}
+      />
 
       <canvas ref={canvasRef} style={{ display: "none" }} />
 

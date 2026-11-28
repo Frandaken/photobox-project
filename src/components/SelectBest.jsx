@@ -558,7 +558,13 @@ export default function SelectBest({
       className="booth-screen"
       style={dragState ? { userSelect: "none", cursor: "grabbing" } : undefined}
     >
-      <BoothTopbar currentStep={4} onBack={onBack} />
+      <BoothTopbar
+        currentStep={4}
+        onBack={onBack}
+        hideBackgroundStep={Boolean(
+          layout?.frameOverlayUrl && layout?.useBackground === false
+        )}
+      />
 
       <main className="booth-stage">
         <div>

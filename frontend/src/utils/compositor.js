@@ -179,6 +179,17 @@ export function prepareBackgroundImageFile(file, maxDimension = 2000) {
  * lalu gambar latar diskalakan proporsional agar pas di ukuran frame masing-masing.
  */
 async function drawBackground(ctx, background, layout, canvasWidth, canvasHeight) {
+  const skipBackground = Boolean(
+    layout?.frameOverlayUrl && layout?.useBackground === false
+  );
+
+  if (skipBackground) {
+    // Frame overlay penuh dipakai apa adanya (latar putih bersih di balik slot foto)
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+    return;
+  }
+
   ctx.fillStyle = background?.thumbColor ?? "#FFFFFF";
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 

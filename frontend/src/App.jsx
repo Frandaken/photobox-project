@@ -134,11 +134,24 @@ export default function App() {
           <LayoutPicker
             onSelect={(layout) => {
               setSelectedLayout(layout);
-              navigateTo("background", {
-                layoutId: layout?.id,
-                layoutName: layout?.name,
-                requiredShots: layout?.requiredShots,
-              });
+              const skipBg = Boolean(
+                layout?.frameOverlayUrl && layout?.useBackground === false
+              );
+              if (skipBg) {
+                setSelectedBackground(null);
+                navigateTo("session", {
+                  layoutId: layout?.id,
+                  layoutName: layout?.name,
+                  requiredShots: layout?.requiredShots,
+                  skippedBackground: true,
+                });
+              } else {
+                navigateTo("background", {
+                  layoutId: layout?.id,
+                  layoutName: layout?.name,
+                  requiredShots: layout?.requiredShots,
+                });
+              }
             }}
             onBack={() => navigateTo("idle")}
           />
@@ -161,17 +174,23 @@ export default function App() {
           />
         );
 
-      case "session":
+      case "session": {
+        const skipBg = Boolean(
+          selectedLayout?.frameOverlayUrl &&
+            selectedLayout?.useBackground === false
+        );
         return (
           <PhotoSession
             requiredShots={selectedLayout?.requiredShots ?? 1}
+            hideBackgroundStep={skipBg}
             onFinish={(photos) => {
               setRawPhotos(photos);
               navigateTo("selectBest", { capturedCount: photos.length });
             }}
-            onBack={() => navigateTo("background")}
+            onBack={() => navigateTo(skipBg ? "layout" : "background")}
           />
         );
+      }
 
       case "selectBest":
         return (

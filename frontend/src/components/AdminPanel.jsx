@@ -33,6 +33,9 @@ import {
   IconExternal,
   IconSettings,
 } from "./BoothIcons.jsx";
+import InteractiveFrameEditor, {
+  LayerMiniPreview,
+} from "./InteractiveFrameEditor.jsx";
 
 const log = createLogger("AdminPanel");
 
@@ -100,6 +103,9 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
   const [activeTab, setActiveTab] = useState("layouts");
   const [selectedLayoutId, setSelectedLayoutId] = useState(null);
+  const [selectedSlotIndex, setSelectedSlotIndex] = useState(0);
+  const layoutsRef = useRef([]);
+  layoutsRef.current = layouts;
 
   // Modal impor preset JSON & resolusi bentrok (timpa vs duplikat)
   const [importModal, setImportModal] = useState(null);
@@ -405,6 +411,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   }, []);
 
   const saveLayouts = async (next, successMsg = "Perubahan layout tersimpan") => {
+    layoutsRef.current = next;
     setLayouts(next);
     try {
       const res = await fetch("/api/admin/layouts", {
@@ -683,6 +690,18 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   const activeLayout =
     layouts.find((l) => l.id === selectedLayoutId) || layouts[0];
 
+  useEffect(() => {
+    const slotCount = activeLayout?.slots?.length || 0;
+    if (slotCount === 0) {
+      if (selectedSlotIndex !== 0) setSelectedSlotIndex(0);
+    } else if (
+      typeof selectedSlotIndex === "number" &&
+      selectedSlotIndex >= slotCount
+    ) {
+      setSelectedSlotIndex(slotCount - 1);
+    }
+  }, [activeLayout?.id, activeLayout?.slots?.length, selectedSlotIndex]);
+
   const addLayout = () => {
     const newId = `frame-${Date.now()}`;
     const newLayout = {
@@ -693,6 +712,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
       canvasHeight: 1800,
       requiredShots: 3,
       frameOverlayUrl: null,
+      useBackground: true,
       slots: [
         { label: "Foto Pertama", x: 80, y: 80, width: 1040, height: 480 },
         { label: "Foto Kedua", x: 80, y: 620, width: 1040, height: 480 },
@@ -701,6 +721,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     };
     const next = [...layouts, newLayout];
     setSelectedLayoutId(newId);
+    setSelectedSlotIndex(0);
     saveLayouts(next, "Frame baru dibuat");
   };
 
@@ -709,11 +730,12 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     const next = layouts.map((l) =>
       l.id === activeLayout.id ? { ...l, [field]: value } : l
     );
+    layoutsRef.current = next;
     setLayouts(next);
   };
 
   const commitActiveLayout = () => {
-    saveLayouts(layouts);
+    saveLayouts(layoutsRef.current);
   };
 
   const deleteActiveLayout = () => {
@@ -723,6 +745,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     }
     const next = layouts.filter((l) => l.id !== activeLayout.id);
     setSelectedLayoutId(next[0].id);
+    setSelectedSlotIndex(0);
     saveLayouts(next, "Frame dihapus");
   };
 
@@ -734,8 +757,15 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     const reader = new FileReader();
     reader.onload = (event) => {
       const dataUrl = event.target?.result;
-      const next = layouts.map((l) =>
-        l.id === activeLayout.id ? { ...l, frameOverlayUrl: dataUrl } : l
+      const next = layoutsRef.current.map((l) =>
+        l.id === activeLayout.id
+          ? {
+              ...l,
+              frameOverlayUrl: dataUrl,
+              useBackground:
+                typeof l.useBackground === "boolean" ? l.useBackground : false,
+            }
+          : l
       );
       saveLayouts(next, "Template frame diunggah");
     };
@@ -744,10 +774,47 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
   const handleRemoveFrameOverlay = () => {
     if (!activeLayout) return;
-    const next = layouts.map((l) =>
-      l.id === activeLayout.id ? { ...l, frameOverlayUrl: null } : l
+    const next = layoutsRef.current.map((l) =>
+      l.id === activeLayout.id
+        ? { ...l, frameOverlayUrl: null, useBackground: true }
+        : l
     );
     saveLayouts(next, "Template frame dihapus");
+  };
+
+  const handleToggleUseBackground = (checked) => {
+    if (!activeLayout) return;
+    const next = layoutsRef.current.map((l) =>
+      l.id === activeLayout.id ? { ...l, useBackground: checked } : l
+    );
+    saveLayouts(
+      next,
+      checked
+        ? "Pilihan background tamu diaktifkan"
+        : "Background dinonaktifkan (frame penuh)"
+    );
+  };
+
+  const handleChangeSlotLive = (slotIndex, updatedSlot, commitNow = false) => {
+    const currentLayouts = layoutsRef.current;
+    const currentActive =
+      currentLayouts.find((l) => l.id === selectedLayoutId) || currentLayouts[0];
+    if (!currentActive) return;
+    const nextSlots = (currentActive.slots || []).map((s, i) =>
+      i === slotIndex ? { ...s, ...updatedSlot } : s
+    );
+    const next = currentLayouts.map((l) =>
+      l.id === currentActive.id ? { ...l, slots: nextSlots } : l
+    );
+    layoutsRef.current = next;
+    setLayouts(next);
+    if (commitNow) {
+      saveLayouts(next, "Posisi slot diperbarui");
+    }
+  };
+
+  const handleCommitSlots = () => {
+    saveLayouts(layoutsRef.current, "Posisi slot tersimpan");
   };
 
   const applyPaperPreset = (presetKey) => {
@@ -815,6 +882,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         ? { ...l, slots: nextSlots, requiredShots: nextSlots.length }
         : l
     );
+    setSelectedSlotIndex(nextSlots.length - 1);
     saveLayouts(next, "Slot foto ditambahkan");
   };
 
@@ -826,6 +894,12 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         ? { ...l, slots: nextSlots, requiredShots: nextSlots.length }
         : l
     );
+    setSelectedSlotIndex((prev) => {
+      if (nextSlots.length === 0) return 0;
+      if (prev === null) return null;
+      if (prev > slotIndex) return prev - 1;
+      return Math.min(prev, nextSlots.length - 1);
+    });
     saveLayouts(next, "Slot foto dihapus");
   };
 
@@ -838,6 +912,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     const next = layouts.map((l) =>
       l.id === activeLayout.id ? { ...l, slots: nextSlots } : l
     );
+    layoutsRef.current = next;
     setLayouts(next);
   };
 
@@ -851,6 +926,13 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     const next = layouts.map((l) =>
       l.id === activeLayout.id ? { ...l, slots } : l
     );
+    setSelectedSlotIndex((prev) => {
+      if (prev === null) return null;
+      if (prev === fromIndex) return toIndex;
+      if (fromIndex < prev && toIndex >= prev) return prev - 1;
+      if (fromIndex > prev && toIndex <= prev) return prev + 1;
+      return prev;
+    });
     saveLayouts(next, "Urutan layer diperbarui");
   };
 
@@ -1363,7 +1445,10 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                           className={`admin-frame-tab ${
                             l.id === activeLayout?.id ? "is-active" : ""
                           }`}
-                          onClick={() => setSelectedLayoutId(l.id)}
+                          onClick={() => {
+                            setSelectedLayoutId(l.id);
+                            setSelectedSlotIndex(0);
+                          }}
                         >
                           <span>{l.name}</span>
                           <span className="admin-frame-tab-count">
@@ -1375,21 +1460,29 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
                     {activeLayout && (
                       <div className="admin-layout-grid">
-                        {/* Kolom Kiri: Live Preview + Overlay Frame */}
+                        {/* Kolom Kiri: Interactive Visual Editor + Overlay Frame */}
                         <div className="admin-preview-sticky">
                           <div className="admin-panel">
                             <div className="admin-panel-head">
                               <div>
                                 <h2 className="admin-panel-title">
-                                  Pratinjau Frame
+                                  Editor Visual Frame
                                 </h2>
                                 <p className="admin-panel-desc">
-                                  Skala proporsional dengan koordinat slot aktif.
+                                  Geser atau tarik handle slot langsung di kanvas.
+                                  Otomatis menempel ke garis tengah (tahan Alt
+                                  untuk bebas).
                                 </p>
                               </div>
                             </div>
 
-                            <LayoutCanvasPreview layout={activeLayout} />
+                            <InteractiveFrameEditor
+                              layout={activeLayout}
+                              selectedSlotIndex={selectedSlotIndex}
+                              onSelectSlot={setSelectedSlotIndex}
+                              onChangeSlot={handleChangeSlotLive}
+                              onCommitSlots={handleCommitSlots}
+                            />
 
                             <hr className="admin-divider" />
 
@@ -1406,40 +1499,73 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                               </p>
 
                               {activeLayout.frameOverlayUrl ? (
-                                <div className="admin-overlay-row">
-                                  <img
-                                    src={activeLayout.frameOverlayUrl}
-                                    alt="Overlay Frame"
-                                    className="admin-overlay-thumb"
-                                  />
-                                  <div
-                                    style={{
-                                      display: "flex",
-                                      gap: 8,
-                                      flexWrap: "wrap",
-                                      flex: 1,
-                                    }}
-                                  >
-                                    <label className="admin-btn-secondary admin-btn-sm">
-                                      <IconImagePlus size={14} />
-                                      <span>Ganti</span>
-                                      <input
-                                        type="file"
-                                        accept="image/png,image/jpeg"
-                                        style={{ display: "none" }}
-                                        onChange={handleUploadFrameOverlay}
-                                      />
-                                    </label>
-                                    <button
-                                      type="button"
-                                      className="admin-btn-danger admin-btn-sm"
-                                      onClick={handleRemoveFrameOverlay}
+                                <>
+                                  <div className="admin-overlay-row">
+                                    <img
+                                      src={activeLayout.frameOverlayUrl}
+                                      alt="Overlay Frame"
+                                      className="admin-overlay-thumb"
+                                    />
+                                    <div
+                                      style={{
+                                        display: "flex",
+                                        gap: 8,
+                                        flexWrap: "wrap",
+                                        flex: 1,
+                                      }}
                                     >
-                                      <IconTrash size={14} />
-                                      <span>Hapus</span>
-                                    </button>
+                                      <label className="admin-btn-secondary admin-btn-sm">
+                                        <IconImagePlus size={14} />
+                                        <span>Ganti</span>
+                                        <input
+                                          type="file"
+                                          accept="image/png,image/jpeg"
+                                          style={{ display: "none" }}
+                                          onChange={handleUploadFrameOverlay}
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        className="admin-btn-danger admin-btn-sm"
+                                        onClick={handleRemoveFrameOverlay}
+                                      >
+                                        <IconTrash size={14} />
+                                        <span>Hapus</span>
+                                      </button>
+                                    </div>
                                   </div>
-                                </div>
+
+                                  <label
+                                    className={`admin-checkbox-card ${
+                                      activeLayout.useBackground !== false
+                                        ? "is-checked"
+                                        : ""
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      className="admin-checkbox-input"
+                                      checked={
+                                        activeLayout.useBackground !== false
+                                      }
+                                      onChange={(e) =>
+                                        handleToggleUseBackground(
+                                          e.target.checked
+                                        )
+                                      }
+                                    />
+                                    <div>
+                                      <span className="admin-checkbox-title">
+                                        Pakai Background
+                                      </span>
+                                      <span className="admin-checkbox-desc">
+                                        {activeLayout.useBackground !== false
+                                          ? "Tamu tetap memilih warna atau gambar background seperti biasa."
+                                          : "Frame dipakai apa adanya. Opsi pilih background disembunyikan dan dilewati otomatis."}
+                                      </span>
+                                    </div>
+                                  </label>
+                                </>
                               ) : (
                                 <label
                                   className="admin-btn-secondary"
@@ -1599,8 +1725,8 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                   )
                                 </h2>
                                 <p className="admin-panel-desc">
-                                  Menentukan urutan foto pertama, kedua, dan
-                                  seterusnya saat sesi pemotretan.
+                                  Klik layer untuk memilih dan mengedit posisinya
+                                  langsung di kanvas pratinjau.
                                 </p>
                               </div>
                               <button
@@ -1614,113 +1740,185 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                             </div>
 
                             <div className="admin-slot-list">
-                              {(activeLayout.slots || []).map((slot, i) => (
-                                <div key={i} className="admin-slot-row">
-                                  <div className="admin-slot-top">
-                                    <span className="admin-slot-idx">
-                                      #{i + 1}
-                                    </span>
-                                    <input
-                                      className="admin-input"
-                                      style={{ minHeight: 36 }}
-                                      value={slot.label || `Foto ${i + 1}`}
-                                      placeholder={`Nama slot (mis. Foto ${i + 1})`}
-                                      onChange={(e) =>
-                                        updateSlot(i, "label", e.target.value)
-                                      }
-                                      onBlur={commitActiveLayout}
-                                    />
-                                    <div style={{ display: "flex", gap: 4 }}>
-                                      <button
-                                        type="button"
-                                        className="admin-btn-icon"
-                                        disabled={i === 0}
-                                        onClick={() => moveSlotLayer(i, i - 1)}
-                                        title="Pindah urutan naik"
-                                        aria-label="Pindah urutan naik"
-                                      >
-                                        <IconChevronUp size={15} />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="admin-btn-icon"
-                                        disabled={
-                                          i === activeLayout.slots.length - 1
-                                        }
-                                        onClick={() => moveSlotLayer(i, i + 1)}
-                                        title="Pindah urutan turun"
-                                        aria-label="Pindah urutan turun"
-                                      >
-                                        <IconChevronDown size={15} />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="admin-btn-icon is-danger"
-                                        onClick={() => removeSlot(i)}
-                                        title="Hapus slot ini"
-                                        aria-label="Hapus slot"
-                                      >
-                                        <IconTrash size={14} />
-                                      </button>
-                                    </div>
-                                  </div>
+                              {(activeLayout.slots || []).map((slot, i) => {
+                                const isSelected = i === selectedSlotIndex;
+                                return (
+                                  <div
+                                    key={i}
+                                    className={`admin-layer-item ${
+                                      isSelected ? "is-selected" : ""
+                                    }`}
+                                    onClick={() => setSelectedSlotIndex(i)}
+                                  >
+                                    <div className="admin-layer-head">
+                                      <LayerMiniPreview
+                                        layout={activeLayout}
+                                        slot={slot}
+                                        isSelected={isSelected}
+                                      />
+                                      <div className="admin-layer-info">
+                                        <div className="admin-layer-name-row">
+                                          <span className="admin-slot-idx">
+                                            #{i + 1}
+                                          </span>
+                                          <input
+                                            className="admin-input"
+                                            style={{ minHeight: 34 }}
+                                            value={
+                                              slot.label || `Foto ${i + 1}`
+                                            }
+                                            placeholder={`Nama layer (mis. Foto ${
+                                              i + 1
+                                            })`}
+                                            onFocus={() =>
+                                              setSelectedSlotIndex(i)
+                                            }
+                                            onClick={(e) =>
+                                              e.stopPropagation()
+                                            }
+                                            onChange={(e) =>
+                                              updateSlot(
+                                                i,
+                                                "label",
+                                                e.target.value
+                                              )
+                                            }
+                                            onBlur={commitActiveLayout}
+                                          />
+                                        </div>
+                                        <span className="admin-layer-dims">
+                                          X {Math.round(slot.x)} · Y{" "}
+                                          {Math.round(slot.y)} ·{" "}
+                                          {Math.round(slot.width)}×
+                                          {Math.round(slot.height)} px
+                                        </span>
+                                      </div>
 
-                                  <div className="admin-slot-coords">
-                                    <label className="admin-coord-cell">
-                                      <span className="admin-coord-key">X</span>
-                                      <input
-                                        type="number"
-                                        className="admin-coord-input"
-                                        value={slot.x}
-                                        onChange={(e) =>
-                                          updateSlot(i, "x", e.target.value)
-                                        }
-                                        onBlur={commitActiveLayout}
-                                      />
-                                    </label>
-                                    <label className="admin-coord-cell">
-                                      <span className="admin-coord-key">Y</span>
-                                      <input
-                                        type="number"
-                                        className="admin-coord-input"
-                                        value={slot.y}
-                                        onChange={(e) =>
-                                          updateSlot(i, "y", e.target.value)
-                                        }
-                                        onBlur={commitActiveLayout}
-                                      />
-                                    </label>
-                                    <label className="admin-coord-cell">
-                                      <span className="admin-coord-key">W</span>
-                                      <input
-                                        type="number"
-                                        className="admin-coord-input"
-                                        value={slot.width}
-                                        onChange={(e) =>
-                                          updateSlot(i, "width", e.target.value)
-                                        }
-                                        onBlur={commitActiveLayout}
-                                      />
-                                    </label>
-                                    <label className="admin-coord-cell">
-                                      <span className="admin-coord-key">H</span>
-                                      <input
-                                        type="number"
-                                        className="admin-coord-input"
-                                        value={slot.height}
-                                        onChange={(e) =>
-                                          updateSlot(
-                                            i,
-                                            "height",
-                                            e.target.value
-                                          )
-                                        }
-                                        onBlur={commitActiveLayout}
-                                      />
-                                    </label>
+                                      <div
+                                        style={{
+                                          display: "flex",
+                                          gap: 4,
+                                          flexShrink: 0,
+                                        }}
+                                      >
+                                        <button
+                                          type="button"
+                                          className="admin-btn-icon"
+                                          disabled={i === 0}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            moveSlotLayer(i, i - 1);
+                                          }}
+                                          title="Pindah urutan naik"
+                                          aria-label="Pindah urutan naik"
+                                        >
+                                          <IconChevronUp size={15} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="admin-btn-icon"
+                                          disabled={
+                                            i ===
+                                            activeLayout.slots.length - 1
+                                          }
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            moveSlotLayer(i, i + 1);
+                                          }}
+                                          title="Pindah urutan turun"
+                                          aria-label="Pindah urutan turun"
+                                        >
+                                          <IconChevronDown size={15} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="admin-btn-icon is-danger"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            removeSlot(i);
+                                          }}
+                                          title="Hapus layer ini"
+                                          aria-label="Hapus layer"
+                                        >
+                                          <IconTrash size={14} />
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    {isSelected && (
+                                      <div
+                                        className="admin-slot-coords"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        <label className="admin-coord-cell">
+                                          <span className="admin-coord-key">
+                                            X
+                                          </span>
+                                          <input
+                                            type="number"
+                                            className="admin-coord-input"
+                                            value={slot.x}
+                                            onChange={(e) =>
+                                              updateSlot(i, "x", e.target.value)
+                                            }
+                                            onBlur={commitActiveLayout}
+                                          />
+                                        </label>
+                                        <label className="admin-coord-cell">
+                                          <span className="admin-coord-key">
+                                            Y
+                                          </span>
+                                          <input
+                                            type="number"
+                                            className="admin-coord-input"
+                                            value={slot.y}
+                                            onChange={(e) =>
+                                              updateSlot(i, "y", e.target.value)
+                                            }
+                                            onBlur={commitActiveLayout}
+                                          />
+                                        </label>
+                                        <label className="admin-coord-cell">
+                                          <span className="admin-coord-key">
+                                            W
+                                          </span>
+                                          <input
+                                            type="number"
+                                            className="admin-coord-input"
+                                            value={slot.width}
+                                            onChange={(e) =>
+                                              updateSlot(
+                                                i,
+                                                "width",
+                                                e.target.value
+                                              )
+                                            }
+                                            onBlur={commitActiveLayout}
+                                          />
+                                        </label>
+                                        <label className="admin-coord-cell">
+                                          <span className="admin-coord-key">
+                                            H
+                                          </span>
+                                          <input
+                                            type="number"
+                                            className="admin-coord-input"
+                                            value={slot.height}
+                                            onChange={(e) =>
+                                              updateSlot(
+                                                i,
+                                                "height",
+                                                e.target.value
+                                              )
+                                            }
+                                            onBlur={commitActiveLayout}
+                                          />
+                                        </label>
+                                      </div>
+                                    )}
                                   </div>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           </div>
                         </div>
@@ -3288,71 +3486,6 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/**
- * Live canvas preview frame di dalam Admin Console
- */
-function LayoutCanvasPreview({ layout }) {
-  const canvasRef = useRef(null);
-
-  useEffect(() => {
-    if (!canvasRef.current || !layout) return;
-    const canvas = canvasRef.current;
-    canvas.width = layout.canvasWidth || 1200;
-    canvas.height = layout.canvasHeight || 1800;
-    const ctx = canvas.getContext("2d");
-
-    // Kertas cetak putih bersih di atas stage gelap
-    ctx.fillStyle = "#F7F8FA";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Gambar slot foto
-    (layout.slots || []).forEach((slot, i) => {
-      ctx.fillStyle = "rgba(19, 21, 31, 0.08)";
-      ctx.fillRect(slot.x, slot.y, slot.width, slot.height);
-
-      ctx.strokeStyle = "#334155";
-      ctx.lineWidth = Math.max(3, Math.round(canvas.width * 0.005));
-      ctx.setLineDash([10, 6]);
-      ctx.strokeRect(slot.x, slot.y, slot.width, slot.height);
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = "#11131B";
-      const fontSize = Math.max(22, Math.round(canvas.width * 0.04));
-      ctx.font = `700 ${fontSize}px sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      const label = slot.label || `Foto ${i + 1}`;
-      ctx.fillText(label, slot.x + slot.width / 2, slot.y + slot.height / 2);
-    });
-
-    if (layout.frameOverlayUrl) {
-      const img = new Image();
-      img.onload = () => {
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      };
-      img.src = layout.frameOverlayUrl;
-    }
-  }, [layout]);
-
-  return (
-    <div className="admin-canvas-stage">
-      <canvas
-        ref={canvasRef}
-        className="admin-canvas-el"
-        style={{
-          aspectRatio: `${layout.canvasWidth || 1200} / ${
-            layout.canvasHeight || 1800
-          }`,
-        }}
-      />
-      <div className="admin-canvas-meta">
-        {layout.canvasWidth || 1200} × {layout.canvasHeight || 1800} px ·{" "}
-        {layout.slots?.length || 0} slot
-      </div>
     </div>
   );
 }

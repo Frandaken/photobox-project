@@ -86,6 +86,9 @@ function sanitizeLayout(item, idx) {
     canvasWidth: Math.max(100, Number(item.canvasWidth) || 1200),
     canvasHeight: Math.max(100, Number(item.canvasHeight) || 1800),
     requiredShots: Math.max(1, Number(item.requiredShots) || slots.length || 1),
+    ...(typeof item.useBackground === "boolean"
+      ? { useBackground: item.useBackground }
+      : {}),
     slots,
   };
 }

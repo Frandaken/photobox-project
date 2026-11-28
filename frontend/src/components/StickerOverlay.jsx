@@ -116,7 +116,13 @@ export default function StickerOverlay({
 
   return (
     <div className="booth-screen">
-      <BoothTopbar currentStep={5} onBack={onBack} />
+      <BoothTopbar
+        currentStep={5}
+        onBack={onBack}
+        hideBackgroundStep={Boolean(
+          layout?.frameOverlayUrl && layout?.useBackground === false
+        )}
+      />
 
       <main className="booth-stage">
         <div>
