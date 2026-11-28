@@ -2,7 +2,16 @@ import React from "react";
 import { IconCamera } from "./BoothIcons.jsx";
 import PWAInstallButton from "./PWAInstallButton.jsx";
 
-export default function IdleScreen({ onStart }) {
+export default function IdleScreen({ onStart, settings }) {
+  const boothName =
+    typeof settings?.boothName === "string" && settings.boothName.trim()
+      ? settings.boothName.trim()
+      : "Photobox";
+  const logoUrl =
+    typeof settings?.logoUrl === "string" && settings.logoUrl.trim()
+      ? settings.logoUrl.trim()
+      : null;
+
   return (
     <main
       className="booth-screen"
@@ -10,7 +19,7 @@ export default function IdleScreen({ onStart }) {
       onClick={onStart}
       role="button"
       tabIndex={0}
-      aria-label="Mulai sesi Photobox"
+      aria-label={`Mulai sesi ${boothName}`}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -20,7 +29,16 @@ export default function IdleScreen({ onStart }) {
     >
       {/* Clean brand top bar with kiosk install action (hidden once installed) */}
       <div style={styles.brandBar}>
-        <span style={styles.wordmark}>Photobox</span>
+        <div style={styles.brandIdentity}>
+          {logoUrl && (
+            <img
+              src={logoUrl}
+              alt={`Logo ${boothName}`}
+              style={styles.brandLogo}
+            />
+          )}
+          <span style={styles.wordmark}>{boothName}</span>
+        </div>
         <PWAInstallButton />
       </div>
 
@@ -58,8 +76,8 @@ export default function IdleScreen({ onStart }) {
         {/* Right: Focal Visual Anchor — Tactile Physical Photo Strips */}
         <section style={styles.visualCol} aria-hidden="true">
           <div style={styles.stripStage}>
-            {/* Back strip (slightly tilted) */}
-            <div style={styles.stripBack}>
+            {/* Back strip (own independent bobbing animation) */}
+            <div className="idle-strip-back" style={styles.stripBack}>
               <div style={{ ...styles.stripFrame, background: "#38BDF8" }}>
                 <svg viewBox="0 0 120 84" style={styles.poseSvg}>
                   <circle cx="46" cy="36" r="15" fill="#13151F" />
@@ -84,13 +102,13 @@ export default function IdleScreen({ onStart }) {
                 </svg>
               </div>
               <div style={styles.stripFooter}>
-                <span style={styles.stripMark}>Photobox</span>
+                <span style={styles.stripMark}>{boothName}</span>
                 <span style={styles.stripNum} className="tabular-nums">02</span>
               </div>
             </div>
 
-            {/* Front hero strip */}
-            <div style={styles.stripFront}>
+            {/* Front hero strip (own independent bobbing animation) */}
+            <div className="idle-strip-front" style={styles.stripFront}>
               <div style={{ ...styles.stripFrame, background: "#FFCA3A" }}>
                 <svg viewBox="0 0 140 96" style={styles.poseSvg}>
                   <circle cx="52" cy="40" r="18" fill="#13151F" />
@@ -116,7 +134,7 @@ export default function IdleScreen({ onStart }) {
                 </svg>
               </div>
               <div style={styles.stripFooter}>
-                <span style={styles.stripMark}>Photobox</span>
+                <span style={styles.stripMark}>{boothName}</span>
                 <span style={styles.stripNum} className="tabular-nums">01</span>
               </div>
             </div>
@@ -143,12 +161,30 @@ const styles = {
     justifyContent: "space-between",
     gap: 12,
   },
+  brandIdentity: {
+    display: "flex",
+    alignItems: "center",
+    gap: 12,
+    minWidth: 0,
+  },
+  brandLogo: {
+    height: 40,
+    maxWidth: 160,
+    width: "auto",
+    objectFit: "contain",
+    display: "block",
+    borderRadius: 8,
+    flexShrink: 0,
+  },
   wordmark: {
     fontFamily: "var(--font-display)",
     fontSize: 20,
     fontWeight: 700,
     letterSpacing: "-0.02em",
     color: "var(--booth-paper)",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
   },
   copyCol: {
     display: "flex",
@@ -207,7 +243,6 @@ const styles = {
     background: "#E6E9F2",
     borderRadius: 10,
     boxShadow: "0 18px 40px rgba(0, 0, 0, 0.45)",
-    transform: "translate(52px, -14px) rotate(7deg)",
     display: "flex",
     flexDirection: "column",
     gap: 9,
@@ -220,7 +255,6 @@ const styles = {
     background: "var(--booth-paper)",
     borderRadius: 10,
     boxShadow: "0 24px 54px rgba(0, 0, 0, 0.55)",
-    transform: "translate(-36px, 10px) rotate(-5deg)",
     display: "flex",
     flexDirection: "column",
     gap: 10,
@@ -251,6 +285,10 @@ const styles = {
     fontSize: 13,
     fontWeight: 700,
     letterSpacing: "-0.02em",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    maxWidth: 124,
   },
   stripNum: {
     fontSize: 12,

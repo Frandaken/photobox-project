@@ -5,6 +5,8 @@ import {
   uploadPhoto,
   checkNextcloudConnection,
   getSessionPaths,
+  pingNextcloud,
+  testStorageUpload,
 } from "./backend/smbUpload.js";
 import {
   getLayouts,
@@ -13,6 +15,8 @@ import {
   saveBackgrounds,
   getStickers,
   saveStickers,
+  getSettings,
+  saveSettings,
   resetDefaults,
 } from "./backend/dataStore.js";
 import { verifyPin, requireAdminAuth } from "./backend/adminAuth.js";
@@ -31,9 +35,11 @@ async function startServer() {
   app.use(express.json({ limit: "50mb" }));
   app.use(httpLoggerMiddleware);
 
-  // CORS & Preflight handling
+  // CORS & Preflight handling (publik saja; endpoint /api/admin/* same-origin tanpa wildcard)
   app.use((req, res, next) => {
-    res.header("Access-Control-Allow-Origin", "*");
+    if (!req.path.startsWith("/api/admin/")) {
+      res.header("Access-Control-Allow-Origin", "*");
+    }
     res.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept, Authorization");
     if (req.method === "OPTIONS") {
@@ -166,6 +172,14 @@ async function startServer() {
     }
   });
 
+  app.get("/api/settings", async (_req, res) => {
+    try {
+      res.json(await getSettings());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
   // ============================================================
@@ -191,6 +205,64 @@ async function startServer() {
       },
       nextcloud: nextcloudResult,
     });
+  });
+
+  app.post("/api/admin/storage/ping", requireAdminAuth, async (_req, res) => {
+    try {
+      const result = await pingNextcloud();
+      res.json(result);
+    } catch (err: any) {
+      logError("Admin", "Nextcloud ping failed", { error: err?.message });
+      res.status(500).json({ error: err?.message || "Gagal ping Nextcloud" });
+    }
+  });
+
+  app.post("/api/admin/storage/test-upload", requireAdminAuth, async (req, res) => {
+    const { imageDataUrl, target = "both" } = req.body || {};
+    const allowedTargets = new Set(["both", "local", "nextcloud"]);
+    const safeTarget = allowedTargets.has(target) ? target : "both";
+
+    // Fallback PNG 1x1 valid jika admin tidak memilih file kustom
+    const FALLBACK_TEST_PNG = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+
+    let buffer = FALLBACK_TEST_PNG;
+    let mimeType = "image/png";
+
+    if (imageDataUrl !== undefined && imageDataUrl !== null && imageDataUrl !== "") {
+      if (typeof imageDataUrl !== "string") {
+        return res.status(400).json({ error: "Format imageDataUrl tidak valid" });
+      }
+      const match = imageDataUrl.match(
+        /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i
+      );
+      if (!match) {
+        return res
+          .status(400)
+          .json({ error: "Hanya file gambar PNG, JPG, WebP, atau GIF yang didukung." });
+      }
+      mimeType = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
+      buffer = Buffer.from(match[2], "base64");
+      if (!buffer.length || buffer.length > 20 * 1024 * 1024) {
+        return res
+          .status(400)
+          .json({ error: "Ukuran gambar uji harus antara 1 byte hingga 20 MB." });
+      }
+    }
+
+    try {
+      const result = await testStorageUpload({
+        buffer,
+        mimeType,
+        target: safeTarget,
+      });
+      res.json(result);
+    } catch (err: any) {
+      logError("Admin", "Storage test upload failed", { error: err?.message });
+      res.status(500).json({ error: err?.message || "Gagal melakukan uji upload" });
+    }
   });
 
   app.put("/api/admin/layouts", requireAdminAuth, async (req, res) => {
@@ -226,6 +298,20 @@ async function startServer() {
     res.json({ saved: true });
   });
 
+  app.put("/api/admin/settings", requireAdminAuth, async (req, res) => {
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      logWarn("Admin", "PUT /api/admin/settings invalid body type");
+      return res.status(400).json({ error: "Body harus berupa objek settings" });
+    }
+    const saved = await saveSettings(body);
+    logInfo("Admin", "Saved booth settings", {
+      boothName: saved.boothName,
+      hasLogo: Boolean(saved.logoUrl),
+    });
+    res.json({ saved: true, settings: saved });
+  });
+
   app.post("/api/admin/reset-defaults", requireAdminAuth, async (req, res) => {
     const { type = "all" } = req.body || {};
     logInfo("Admin", "Resetting defaults", { type });
@@ -247,8 +333,31 @@ async function startServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: "spa",
+      plugins: [
+        {
+          name: "disable-vite-client-ws",
+          apply: "serve",
+          transform(code, id) {
+            if (id.replace(/\\/g, "/").endsWith("/vite/dist/client/client.mjs")) {
+              return code
+                .replace(
+                  "transport.connect(createHMRHandler(handleMessage));",
+                  "/* HMR WebSocket disabled in middleware mode */"
+                )
+                .replace(
+                  "ws.send(JSON.stringify(data));",
+                  "ws?.send(JSON.stringify(data));"
+                );
+            }
+          },
+        },
+      ],
     });
     app.use(vite.middlewares);
   } else {

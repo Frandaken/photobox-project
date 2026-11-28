@@ -26,25 +26,175 @@ export function loadImage(src) {
 }
 
 /**
+ * Menggambar gambar secara proporsional agar pas di area target (scale to fit).
+ * - "cover" (default): memenuhi seluruh area frame secara proporsional tanpa distorsi (center-crop).
+ * - "contain": memuat seluruh gambar utuh di dalam frame secara proporsional tanpa terpotong.
+ * - "stretch": meregangkan gambar persis ke ukuran target.
+ */
+export function drawImageScaled(
+  ctx,
+  img,
+  dx,
+  dy,
+  dWidth,
+  dHeight,
+  fitMode = "cover"
+) {
+  if (!img || !dWidth || !dHeight) return;
+
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (!imgW || !imgH) return;
+
+  if (fitMode === "stretch") {
+    ctx.drawImage(img, dx, dy, dWidth, dHeight);
+    return;
+  }
+
+  if (fitMode === "contain") {
+    const scale = Math.min(dWidth / imgW, dHeight / imgH);
+    const drawW = imgW * scale;
+    const drawH = imgH * scale;
+    const offsetX = dx + (dWidth - drawW) / 2;
+    const offsetY = dy + (dHeight - drawH) / 2;
+    ctx.drawImage(img, 0, 0, imgW, imgH, offsetX, offsetY, drawW, drawH);
+    return;
+  }
+
+  // Default: "cover" (isi penuh frame secara proporsional, crop terpusat)
+  const targetRatio = dWidth / dHeight;
+  const imgRatio = imgW / imgH;
+
+  let sx = 0;
+  let sy = 0;
+  let sWidth = imgW;
+  let sHeight = imgH;
+
+  if (imgRatio > targetRatio) {
+    // Gambar lebih lebar dari target frame -> crop kiri-kanan secara simetris
+    sHeight = imgH;
+    sWidth = sHeight * targetRatio;
+    sx = (imgW - sWidth) / 2;
+  } else {
+    // Gambar lebih tinggi dari target frame -> crop atas-bawah secara simetris
+    sWidth = imgW;
+    sHeight = sWidth / targetRatio;
+    sy = (imgH - sHeight) / 2;
+  }
+
+  ctx.drawImage(img, sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight);
+}
+
+/**
+ * Mengoptimalkan file gambar yang diunggah agar tetap tajam untuk cetak
+ * sekaligus ringan disimpan & dirender di tiap frame.
+ */
+export function prepareBackgroundImageFile(file, maxDimension = 2000) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type?.startsWith("image/")) {
+      reject(new Error("File harus berupa gambar (PNG, JPG, WebP, atau SVG)."));
+      return;
+    }
+
+    const baseName =
+      file.name?.replace(/\.[^/.]+$/, "").trim().slice(0, 32) || "Latar Gambar";
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Gagal membaca file gambar."));
+    reader.onload = () => {
+      const rawDataUrl = reader.result;
+      if (typeof rawDataUrl !== "string") {
+        reject(new Error("Format file gambar tidak valid."));
+        return;
+      }
+
+      // SVG tetap dipertahankan sebagai vektor tajam
+      if (file.type === "image/svg+xml") {
+        resolve({
+          dataUrl: rawDataUrl,
+          width: null,
+          height: null,
+          name: baseName,
+        });
+        return;
+      }
+
+      const img = new Image();
+      img.onerror = () => reject(new Error("Gambar tidak bisa dimuat."));
+      img.onload = () => {
+        const natW = img.naturalWidth || img.width;
+        const natH = img.naturalHeight || img.height;
+
+        if (!natW || !natH) {
+          reject(new Error("Dimensi gambar tidak valid."));
+          return;
+        }
+
+        const longest = Math.max(natW, natH);
+        const shouldResize = longest > maxDimension;
+
+        if (!shouldResize && rawDataUrl.length <= 2_500_000) {
+          resolve({
+            dataUrl: rawDataUrl,
+            width: natW,
+            height: natH,
+            name: baseName,
+          });
+          return;
+        }
+
+        const scale = shouldResize ? maxDimension / longest : 1;
+        const targetW = Math.max(1, Math.round(natW * scale));
+        const targetH = Math.max(1, Math.round(natH * scale));
+
+        const offscreen = document.createElement("canvas");
+        offscreen.width = targetW;
+        offscreen.height = targetH;
+        const offCtx = offscreen.getContext("2d");
+        offCtx.drawImage(img, 0, 0, targetW, targetH);
+
+        const preserveAlpha =
+          file.type === "image/png" || file.type === "image/webp";
+        const outMime = preserveAlpha ? "image/png" : "image/jpeg";
+        const outDataUrl = preserveAlpha
+          ? offscreen.toDataURL(outMime)
+          : offscreen.toDataURL(outMime, 0.9);
+
+        resolve({
+          dataUrl: outDataUrl,
+          width: targetW,
+          height: targetH,
+          name: baseName,
+        });
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
  * Menggambar background sebagai lapisan dasar kanvas.
+ * Warna dasar selalu digambar lebih dulu (untuk transparansi PNG / mode contain),
+ * lalu gambar latar diskalakan proporsional agar pas di ukuran frame masing-masing.
  */
 async function drawBackground(ctx, background, layout, canvasWidth, canvasHeight) {
+  ctx.fillStyle = background?.thumbColor ?? "#FFFFFF";
+  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
   const bgImgUrl = background?.imageUrl || layout?.frameBackgroundUrl;
+  const fitMode = background?.fitMode || "cover";
 
   if (bgImgUrl) {
     try {
       const bgImg = await loadImage(bgImgUrl);
       if (bgImg) {
-        ctx.drawImage(bgImg, 0, 0, canvasWidth, canvasHeight);
-        return;
+        drawImageScaled(ctx, bgImg, 0, 0, canvasWidth, canvasHeight, fitMode);
       }
     } catch {
-      // Fallback ke warna
+      // Tetap gunakan warna dasar fallback
     }
   }
-
-  ctx.fillStyle = background?.thumbColor ?? "#FFFFFF";
-  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 }
 
 /**

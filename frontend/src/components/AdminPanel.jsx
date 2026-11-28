@@ -1,38 +1,139 @@
 import React, { useEffect, useState, useRef } from "react";
-import { renderComposition } from "../utils/compositor.js";
+import { prepareBackgroundImageFile } from "../utils/compositor.js";
+import {
+  PRESET_CATEGORIES,
+  buildPresetPayload,
+  downloadPresetJson,
+  parsePresetJsonText,
+  analyzePresetConflicts,
+  mergeCategoryItems,
+} from "../utils/presetIO.js";
 import { createLogger } from "../utils/logger.js";
+import {
+  IconSliders,
+  IconLayout,
+  IconServer,
+  IconCloud,
+  IconHardDrive,
+  IconPalette,
+  IconSparkles,
+  IconActivity,
+  IconRefresh,
+  IconRotateCcw,
+  IconChevronUp,
+  IconChevronDown,
+  IconAlert,
+  IconPlus,
+  IconTrash,
+  IconUpload,
+  IconDownload,
+  IconImagePlus,
+  IconCheck,
+  IconClose,
+  IconExternal,
+  IconSettings,
+} from "./BoothIcons.jsx";
 
 const log = createLogger("AdminPanel");
 
-/**
- * AdminPanel
- * Panel kelola lengkap:
- * 1. Status Penyimpanan (NAS SMB, Nextcloud WebDAV, Local Disk) + Uji Koneksi
- * 2. Kelola Frame & Layout:
- *    - Upload template gambar frame (PNG dengan transparansi / JPG)
- *    - Pengaturan dimensi & preset kertas (2x6 Strip, 4R, 3R)
- *    - Penataan layer foto (Foto Pertama, Foto Kedua, Foto Ketiga, dst.)
- *    - Live canvas preview dari struktur frame
- * 3. Kelola Background tema
- */
-export default function AdminPanel({ token, onClose }) {
+const SECTION_META = {
+  layouts: {
+    navLabel: "Frame & Layout",
+    breadcrumb: "Frame & Layout",
+    title: "Kelola Frame & Layout",
+    subtitle:
+      "Atur ukuran kertas, unggah overlay PNG transparan, dan susun koordinat slot foto.",
+  },
+  storage: {
+    navLabel: "Penyimpanan",
+    breadcrumb: "Status Penyimpanan",
+    title: "Status Penyimpanan",
+    subtitle:
+      "Pantau koneksi Nextcloud WebDAV, penyimpanan lokal fail-safe, dan uji unggahan gambar.",
+  },
+  backgrounds: {
+    navLabel: "Background",
+    breadcrumb: "Tema Background",
+    title: "Tema Background",
+    subtitle:
+      "Tambahkan warna polos atau gambar latar yang otomatis menyesuaikan rasio tiap frame.",
+  },
+  stickers: {
+    navLabel: "Stiker",
+    breadcrumb: "Koleksi Stiker",
+    title: "Koleksi Stiker",
+    subtitle:
+      "Kelola aset stiker transparan PNG, WebP, atau SVG yang tersedia di layar dekorasi tamu.",
+  },
+  settings: {
+    navLabel: "Settings",
+    breadcrumb: "Settings",
+    title: "Settings",
+    subtitle:
+      "Atur logo dan nama photobox yang ditampilkan pada layar utama (idle page).",
+  },
+};
+
+const PAPER_PRESETS = [
+  { key: "strip-2x6", label: "Strip 2×6", dims: "600×1800" },
+  { key: "4r-portrait", label: "4R Tegak", dims: "1200×1800" },
+  { key: "4r-landscape", label: "4R Lebar", dims: "1800×1200" },
+  { key: "3r-portrait", label: "3R", dims: "900×1200" },
+  { key: "square", label: "Square 1:1", dims: "1200×1200" },
+];
+
+export default function AdminPanel({ token, onClose, onSettingsChange }) {
   const [status, setStatus] = useState(null);
   const [statusLoading, setStatusLoading] = useState(true);
 
   const [layouts, setLayouts] = useState([]);
   const [backgrounds, setBackgrounds] = useState([]);
   const [stickers, setStickers] = useState([]);
+  const [settings, setSettings] = useState({
+    boothName: "Photobox",
+    logoUrl: null,
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
-  const [saveMsg, setSaveMsg] = useState(null);
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
 
-  // Tab aktif di dalam admin panel: 'layouts', 'storage', 'backgrounds', 'stickers'
   const [activeTab, setActiveTab] = useState("layouts");
   const [selectedLayoutId, setSelectedLayoutId] = useState(null);
+
+  // Modal impor preset JSON & resolusi bentrok (timpa vs duplikat)
+  const [importModal, setImportModal] = useState(null);
+  const presetImportInputRef = useRef(null);
+
+  // Modal konfirmasi pulihkan bawaan (pengganti window.confirm)
+  const [resetConfirm, setResetConfirm] = useState(null);
+  const [resetting, setResetting] = useState(false);
+
+  // Ping Nextcloud & Uji Upload Gambar (Lokal + Nextcloud)
+  const [pingLoading, setPingLoading] = useState(false);
+  const [pingResult, setPingResult] = useState(null);
+  const [testImage, setTestImage] = useState(null);
+  const [testUploadLoading, setTestUploadLoading] = useState(false);
+  const [testUploadTarget, setTestUploadTarget] = useState(null);
+  const [testUploadResult, setTestUploadResult] = useState(null);
+  const testUploadInputRef = useRef(null);
 
   const authHeaders = {
     "Content-Type": "application/json",
     Authorization: `Bearer ${token}`,
   };
+
+  const flashSaved = (text = "Perubahan tersimpan", tone = "ok") => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ text, tone });
+    toastTimerRef.current = setTimeout(() => setToast(null), 2800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const fetchJsonSafe = async (url, options = {}, retries = 2) => {
     let lastError;
@@ -97,33 +198,201 @@ export default function AdminPanel({ token, onClose }) {
     }
   };
 
+  const isSafeHttpUrl = (raw) => {
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  };
+
+  const handlePingNextcloud = async () => {
+    setPingLoading(true);
+    try {
+      const data = await fetchJsonSafe(
+        "/api/admin/storage/ping",
+        {
+          method: "POST",
+          headers: authHeaders,
+        },
+        0
+      );
+      setPingResult(data);
+      if (data?.configured) {
+        setStatus((prev) => ({
+          ...(prev || {}),
+          nextcloud: {
+            configured: true,
+            connected: Boolean(data.authenticated),
+            url: data.url,
+            detail: data.detail,
+          },
+        }));
+      }
+      if (data?.authenticated) {
+        flashSaved(`Ping Nextcloud berhasil (${data.latencyMs} ms)`, "ok");
+      } else if (data?.reachable) {
+        flashSaved(
+          `Server merespons (${data.latencyMs} ms), periksa kredensial WebDAV`,
+          "warn"
+        );
+      } else {
+        flashSaved("Ping Nextcloud gagal", "error");
+      }
+    } catch (err) {
+      log.warn("Ping Nextcloud request failed", { error: err?.message });
+      setPingResult({
+        configured: true,
+        reachable: false,
+        authenticated: false,
+        detail:
+          err?.message || "Gagal menghubungi backend untuk ping Nextcloud",
+        checkedAt: new Date().toISOString(),
+      });
+      flashSaved("Gagal melakukan ping Nextcloud", "error");
+    } finally {
+      setPingLoading(false);
+    }
+  };
+
+  const handleSelectTestImage = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type)) {
+      flashSaved("Pilih file gambar PNG, JPG, WebP, atau GIF", "warn");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => flashSaved("Gagal membaca file gambar uji", "error");
+    reader.onload = () => {
+      const dataUrl = reader.result;
+      if (typeof dataUrl !== "string") return;
+      setTestImage({
+        dataUrl,
+        name: file.name,
+        sizeKB: Math.max(1, Math.round(file.size / 1024)),
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const generateDefaultTestImageDataUrl = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 400;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#13151F";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#FFCA3A";
+    ctx.fillRect(24, 24, canvas.width - 48, 12);
+    ctx.fillStyle = "#F7F8FA";
+    ctx.font = "bold 30px sans-serif";
+    ctx.fillText("PHOTOBOX STORAGE TEST", 40, 120);
+    ctx.fillStyle = "#A6AEC4";
+    ctx.font = "20px monospace";
+    ctx.fillText(`Waktu: ${new Date().toLocaleString("id-ID")}`, 40, 180);
+    ctx.fillText("Target: Lokal + Nextcloud WebDAV", 40, 220);
+    ctx.fillStyle = "#34D399";
+    ctx.font = "bold 18px monospace";
+    ctx.fillText("STATUS: OK", 40, 320);
+    return canvas.toDataURL("image/jpeg", 0.9);
+  };
+
+  const handleRunStorageTestUpload = async (target = "both") => {
+    setTestUploadLoading(true);
+    setTestUploadTarget(target);
+    try {
+      const imageDataUrl =
+        testImage?.dataUrl || generateDefaultTestImageDataUrl();
+      const data = await fetchJsonSafe(
+        "/api/admin/storage/test-upload",
+        {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ target, imageDataUrl }),
+        },
+        0
+      );
+      setTestUploadResult(data);
+
+      const localOk = !data.local?.attempted || data.local?.ok;
+      const ncOk = !data.nextcloud?.attempted || data.nextcloud?.ok;
+      if (localOk && ncOk) {
+        flashSaved("Tes unggah gambar berhasil", "ok");
+      } else if (
+        data.local?.ok &&
+        data.nextcloud?.attempted &&
+        !data.nextcloud?.ok
+      ) {
+        flashSaved("Lokal berhasil, Nextcloud gagal", "warn");
+      } else {
+        flashSaved("Sebagian atau semua tes unggah gagal", "error");
+      }
+    } catch (err) {
+      log.warn("Storage test upload failed", { error: err?.message });
+      setTestUploadResult({
+        error: err?.message || "Gagal menjalankan tes unggah ke server",
+        testedAt: new Date().toISOString(),
+      });
+      flashSaved(err?.message || "Gagal melakukan tes unggah", "error");
+    } finally {
+      setTestUploadLoading(false);
+      setTestUploadTarget(null);
+    }
+  };
+
   const loadAll = async () => {
     setLoadingData(true);
     try {
-      const [layoutsData, bgData, stickersData] = await Promise.all([
-        fetchJsonSafe("/api/layouts"),
-        fetchJsonSafe("/api/backgrounds"),
-        fetchJsonSafe("/api/stickers"),
-      ]);
+      const [layoutsData, bgData, stickersData, settingsData] =
+        await Promise.all([
+          fetchJsonSafe("/api/layouts"),
+          fetchJsonSafe("/api/backgrounds"),
+          fetchJsonSafe("/api/stickers"),
+          fetchJsonSafe("/api/settings").catch(() => ({
+            boothName: "Photobox",
+            logoUrl: null,
+          })),
+        ]);
 
       const safeLayouts = Array.isArray(layoutsData) ? layoutsData : [];
       const safeBgs = Array.isArray(bgData) ? bgData : [];
       const safeStickers = Array.isArray(stickersData) ? stickersData : [];
+      const safeSettings = {
+        boothName:
+          typeof settingsData?.boothName === "string" &&
+          settingsData.boothName.trim()
+            ? settingsData.boothName.trim()
+            : "Photobox",
+        logoUrl:
+          typeof settingsData?.logoUrl === "string" && settingsData.logoUrl
+            ? settingsData.logoUrl
+            : null,
+      };
 
       log.info("Loaded admin catalog", {
         layouts: safeLayouts.length,
         backgrounds: safeBgs.length,
         stickers: safeStickers.length,
+        boothName: safeSettings.boothName,
+        hasLogo: Boolean(safeSettings.logoUrl),
       });
 
       setLayouts(safeLayouts);
       setBackgrounds(safeBgs);
       setStickers(safeStickers);
+      setSettings(safeSettings);
+      onSettingsChange?.(safeSettings);
       if (safeLayouts.length > 0 && !selectedLayoutId) {
         setSelectedLayoutId(safeLayouts[0].id);
       }
     } catch (err) {
-      log.warn("Gagal memuat data admin", { error: err?.message || String(err) });
+      log.warn("Gagal memuat data admin", {
+        error: err?.message || String(err),
+      });
     } finally {
       setLoadingData(false);
     }
@@ -135,50 +404,109 @@ export default function AdminPanel({ token, onClose }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const flashSaved = (msg = "Tersimpan ✓") => {
-    setSaveMsg(msg);
-    setTimeout(() => setSaveMsg(null), 2500);
-  };
-
-  const saveLayouts = async (next) => {
+  const saveLayouts = async (next, successMsg = "Perubahan layout tersimpan") => {
     setLayouts(next);
     try {
-      await fetch("/api/admin/layouts", {
+      const res = await fetch("/api/admin/layouts", {
         method: "PUT",
         headers: authHeaders,
         body: JSON.stringify(next),
       });
-      flashSaved();
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      flashSaved(successMsg, "ok");
     } catch {
-      flashSaved("Gagal menyimpan ke server");
+      flashSaved("Gagal menyimpan ke server", "error");
     }
   };
 
-  const saveBackgrounds = async (next) => {
+  const saveBackgrounds = async (
+    next,
+    successMsg = "Perubahan background tersimpan"
+  ) => {
     setBackgrounds(next);
     try {
-      await fetch("/api/admin/backgrounds", {
+      const res = await fetch("/api/admin/backgrounds", {
         method: "PUT",
         headers: authHeaders,
         body: JSON.stringify(next),
       });
-      flashSaved();
-    } catch {
-      flashSaved("Gagal menyimpan ke server");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      flashSaved(successMsg, "ok");
+    } catch (err) {
+      log.warn("Failed saving backgrounds", { error: err?.message });
+      flashSaved("Gagal menyimpan ke server", "error");
     }
   };
 
-  const saveStickers = async (next) => {
+  const handleUploadNewBackgroundImages = async (e) => {
+    const files = Array.from(e.target.files || []).filter((f) =>
+      f.type?.startsWith("image/")
+    );
+    e.target.value = "";
+    if (!files.length) return;
+
+    try {
+      const preparedList = await Promise.all(
+        files.map((file) => prepareBackgroundImageFile(file, 2000))
+      );
+      const added = preparedList.map((item, idx) => ({
+        id: `bg-img-${Date.now()}-${idx}`,
+        name: item.name || "Latar Gambar",
+        thumbColor: "#1C2030",
+        imageUrl: item.dataUrl,
+        fitMode: "cover",
+        imageWidth: item.width || undefined,
+        imageHeight: item.height || undefined,
+      }));
+      await saveBackgrounds(
+        [...backgrounds, ...added],
+        added.length > 1
+          ? `${added.length} gambar background ditambahkan`
+          : "Gambar background ditambahkan"
+      );
+    } catch (err) {
+      log.warn("Failed uploading background image(s)", { error: err?.message });
+      flashSaved(err?.message || "Gagal memproses gambar background", "error");
+    }
+  };
+
+  const handleReplaceBackgroundImage = async (bgId, e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    try {
+      const item = await prepareBackgroundImageFile(file, 2000);
+      const next = backgrounds.map((b) =>
+        b.id === bgId
+          ? {
+              ...b,
+              imageUrl: item.dataUrl,
+              fitMode: b.fitMode || "cover",
+              imageWidth: item.width || undefined,
+              imageHeight: item.height || undefined,
+            }
+          : b
+      );
+      await saveBackgrounds(next, "Gambar background diperbarui");
+    } catch (err) {
+      log.warn("Failed replacing background image", { error: err?.message });
+      flashSaved(err?.message || "Gagal memproses gambar", "error");
+    }
+  };
+
+  const saveStickers = async (next, successMsg = "Koleksi stiker tersimpan") => {
     setStickers(next);
     try {
-      await fetch("/api/admin/stickers", {
+      const res = await fetch("/api/admin/stickers", {
         method: "PUT",
         headers: authHeaders,
         body: JSON.stringify(next),
       });
-      flashSaved("Stiker tersimpan ✓");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      flashSaved(successMsg, "ok");
     } catch {
-      flashSaved("Gagal menyimpan ke server");
+      flashSaved("Gagal menyimpan ke server", "error");
     }
   };
 
@@ -204,8 +532,7 @@ export default function AdminPanel({ token, onClose }) {
           height: baseH,
         };
 
-        const next = [...stickers, newSticker];
-        saveStickers(next);
+        saveStickers([...stickers, newSticker], "Stiker baru ditambahkan");
       };
       img.src = dataUrl;
     };
@@ -213,40 +540,148 @@ export default function AdminPanel({ token, onClose }) {
     e.target.value = "";
   };
 
-  const handleResetDefaults = async (type = "all") => {
+  const saveSettings = async (
+    next,
+    successMsg = "Pengaturan identitas tersimpan"
+  ) => {
+    const payload = {
+      boothName:
+        typeof next?.boothName === "string" && next.boothName.trim()
+          ? next.boothName.trim().slice(0, 80)
+          : "Photobox",
+      logoUrl:
+        typeof next?.logoUrl === "string" && next.logoUrl.trim()
+          ? next.logoUrl.trim()
+          : null,
+    };
+    setSettings(payload);
+    setSavingSettings(true);
+    try {
+      const res = await fetch("/api/admin/settings", {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json().catch(() => null);
+      const saved = data?.settings || payload;
+      setSettings(saved);
+      onSettingsChange?.(saved);
+      flashSaved(successMsg, "ok");
+    } catch (err) {
+      log.warn("Failed saving booth settings", { error: err?.message });
+      flashSaved("Gagal menyimpan pengaturan ke server", "error");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleUploadLogo = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (!/^image\/(png|jpeg|jpg|webp|gif|svg\+xml)$/i.test(file.type)) {
+      flashSaved("Pilih file logo PNG, JPG, WebP, GIF, atau SVG", "warn");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => flashSaved("Gagal membaca file logo", "error");
+    reader.onload = () => {
+      const rawDataUrl = reader.result;
+      if (typeof rawDataUrl !== "string") return;
+
+      // SVG langsung disimpan tanpa rasterisasi
+      if (file.type === "image/svg+xml") {
+        saveSettings({ ...settings, logoUrl: rawDataUrl }, "Logo photobox diperbarui");
+        return;
+      }
+
+      // Raster: perkecil bila lebih besar dari 800px sambil menjaga transparansi PNG
+      const img = new Image();
+      img.onerror = () => flashSaved("Format gambar logo tidak dapat dibaca", "error");
+      img.onload = () => {
+        const maxSide = 800;
+        let targetW = img.naturalWidth || 400;
+        let targetH = img.naturalHeight || 400;
+        if (targetW > maxSide || targetH > maxSide) {
+          const scale = maxSide / Math.max(targetW, targetH);
+          targetW = Math.max(1, Math.round(targetW * scale));
+          targetH = Math.max(1, Math.round(targetH * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const outMime = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+          const optimized = canvas.toDataURL(
+            outMime,
+            outMime === "image/jpeg" ? 0.92 : undefined
+          );
+          saveSettings({ ...settings, logoUrl: optimized }, "Logo photobox diperbarui");
+        } else {
+          saveSettings({ ...settings, logoUrl: rawDataUrl }, "Logo photobox diperbarui");
+        }
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemoveLogo = () => {
+    saveSettings({ ...settings, logoUrl: null }, "Logo photobox dihapus");
+  };
+
+  const requestResetDefaults = (type = "all") => {
     const label =
       type === "layouts"
         ? "frame & layout"
         : type === "backgrounds"
-        ? "background tema"
+        ? "tema background"
         : type === "stickers"
         ? "koleksi stiker"
+        : type === "settings"
+        ? "pengaturan logo & nama"
         : "semua template";
+    setResetConfirm({ type, label });
+  };
 
-    if (!window.confirm(`Pulihkan ${label} bawaan sistem? Template bawaan akan otomatis dimuat ulang.`)) {
-      return;
-    }
-
+  const confirmResetDefaults = async () => {
+    if (!resetConfirm || resetting) return;
+    setResetting(true);
     try {
       const data = await fetchJsonSafe("/api/admin/reset-defaults", {
         method: "POST",
         headers: authHeaders,
-        body: JSON.stringify({ type }),
+        body: JSON.stringify({ type: resetConfirm.type }),
       });
-      if (data.layouts) {
+      if (data.layouts && (resetConfirm.type === "all" || resetConfirm.type === "layouts")) {
         setLayouts(data.layouts);
         if (data.layouts.length > 0) setSelectedLayoutId(data.layouts[0].id);
       }
-      if (data.backgrounds) setBackgrounds(data.backgrounds);
-      if (data.stickers) setStickers(data.stickers);
-      flashSaved("Template bawaan berhasil dipulihkan ✓");
+      if (data.backgrounds && (resetConfirm.type === "all" || resetConfirm.type === "backgrounds")) {
+        setBackgrounds(data.backgrounds);
+      }
+      if (data.stickers && (resetConfirm.type === "all" || resetConfirm.type === "stickers")) {
+        setStickers(data.stickers);
+      }
+      if (data.settings && (resetConfirm.type === "all" || resetConfirm.type === "settings")) {
+        setSettings(data.settings);
+        onSettingsChange?.(data.settings);
+      }
+      setResetConfirm(null);
+      flashSaved("Pengaturan bawaan berhasil dipulihkan", "ok");
     } catch {
-      flashSaved("Gagal memulihkan template");
+      flashSaved("Gagal memulihkan template bawaan", "error");
+    } finally {
+      setResetting(false);
     }
   };
 
   // --- Handlers Layout ---
-  const activeLayout = layouts.find((l) => l.id === selectedLayoutId) || layouts[0];
+  const activeLayout =
+    layouts.find((l) => l.id === selectedLayoutId) || layouts[0];
 
   const addLayout = () => {
     const newId = `frame-${Date.now()}`;
@@ -266,7 +701,7 @@ export default function AdminPanel({ token, onClose }) {
     };
     const next = [...layouts, newLayout];
     setSelectedLayoutId(newId);
-    saveLayouts(next);
+    saveLayouts(next, "Frame baru dibuat");
   };
 
   const updateActiveLayoutField = (field, value) => {
@@ -283,18 +718,18 @@ export default function AdminPanel({ token, onClose }) {
 
   const deleteActiveLayout = () => {
     if (layouts.length <= 1) {
-      alert("Minimal harus ada satu frame.");
+      flashSaved("Minimal harus ada satu frame aktif", "warn");
       return;
     }
     const next = layouts.filter((l) => l.id !== activeLayout.id);
     setSelectedLayoutId(next[0].id);
-    saveLayouts(next);
+    saveLayouts(next, "Frame dihapus");
   };
 
-  // Upload gambar frame overlay (PNG/JPG)
   const handleUploadFrameOverlay = (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = "";
+    if (!file || !activeLayout) return;
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -302,20 +737,19 @@ export default function AdminPanel({ token, onClose }) {
       const next = layouts.map((l) =>
         l.id === activeLayout.id ? { ...l, frameOverlayUrl: dataUrl } : l
       );
-      saveLayouts(next);
-      flashSaved("Template frame berhasil diunggah ✓");
+      saveLayouts(next, "Template frame diunggah");
     };
     reader.readAsDataURL(file);
   };
 
   const handleRemoveFrameOverlay = () => {
+    if (!activeLayout) return;
     const next = layouts.map((l) =>
       l.id === activeLayout.id ? { ...l, frameOverlayUrl: null } : l
     );
-    saveLayouts(next);
+    saveLayouts(next, "Template frame dihapus");
   };
 
-  // Preset ukuran kertas
   const applyPaperPreset = (presetKey) => {
     if (!activeLayout) return;
     let w = activeLayout.canvasWidth;
@@ -349,23 +783,30 @@ export default function AdminPanel({ token, onClose }) {
         ? { ...l, canvasWidth: w, canvasHeight: h, paperHint }
         : l
     );
-    saveLayouts(next);
+    saveLayouts(next, `Preset ${paperHint} diterapkan`);
   };
 
-  // Slot Management
   const addSlot = () => {
     if (!activeLayout) return;
     const currentSlots = activeLayout.slots || [];
     const slotIdx = currentSlots.length;
-    const slotNames = ["Foto Pertama", "Foto Kedua", "Foto Ketiga", "Foto Keempat", "Foto Kelima", "Foto Keenam"];
+    const slotNames = [
+      "Foto Pertama",
+      "Foto Kedua",
+      "Foto Ketiga",
+      "Foto Keempat",
+      "Foto Kelima",
+      "Foto Keenam",
+    ];
     const label = slotNames[slotIdx] || `Foto Ke-${slotIdx + 1}`;
 
+    const safeHeightRange = Math.max(1, activeLayout.canvasHeight - 260);
     const newSlot = {
       label,
       x: 60,
-      y: 60 + (slotIdx * 200) % (activeLayout.canvasHeight - 260),
-      width: Math.min(300, activeLayout.canvasWidth - 120),
-      height: Math.min(300, activeLayout.canvasHeight - 120),
+      y: 60 + ((slotIdx * 200) % safeHeightRange),
+      width: Math.min(300, Math.max(80, activeLayout.canvasWidth - 120)),
+      height: Math.min(300, Math.max(80, activeLayout.canvasHeight - 120)),
     };
 
     const nextSlots = [...currentSlots, newSlot];
@@ -374,7 +815,7 @@ export default function AdminPanel({ token, onClose }) {
         ? { ...l, slots: nextSlots, requiredShots: nextSlots.length }
         : l
     );
-    saveLayouts(next);
+    saveLayouts(next, "Slot foto ditambahkan");
   };
 
   const removeSlot = (slotIndex) => {
@@ -385,7 +826,7 @@ export default function AdminPanel({ token, onClose }) {
         ? { ...l, slots: nextSlots, requiredShots: nextSlots.length }
         : l
     );
-    saveLayouts(next);
+    saveLayouts(next, "Slot foto dihapus");
   };
 
   const updateSlot = (slotIndex, field, value) => {
@@ -410,616 +851,2449 @@ export default function AdminPanel({ token, onClose }) {
     const next = layouts.map((l) =>
       l.id === activeLayout.id ? { ...l, slots } : l
     );
-    saveLayouts(next);
+    saveLayouts(next, "Urutan layer diperbarui");
   };
 
+  // --- Preset JSON Export & Import ---
+  const handleExportPreset = (scope = "all") => {
+    const payload = buildPresetPayload({
+      scope,
+      layouts: scope === "all" || scope === "layouts" ? layouts : undefined,
+      backgrounds:
+        scope === "all" || scope === "backgrounds" ? backgrounds : undefined,
+      stickers: scope === "all" || scope === "stickers" ? stickers : undefined,
+    });
+    const filename = downloadPresetJson(payload, scope);
+    log.info("Exported JSON preset", {
+      scope,
+      filename,
+      layouts: payload.layouts?.length || 0,
+      backgrounds: payload.backgrounds?.length || 0,
+      stickers: payload.stickers?.length || 0,
+    });
+    const labelMap = {
+      all: "Preset lengkap",
+      layouts: "Preset layout",
+      backgrounds: "Preset background",
+      stickers: "Preset stiker",
+    };
+    flashSaved(`${labelMap[scope] || "Preset"} diekspor`, "ok");
+  };
+
+  const handleImportPresetFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      flashSaved("Gagal membaca file JSON preset", "error");
+    };
+    reader.onload = () => {
+      try {
+        const text = typeof reader.result === "string" ? reader.result : "";
+        const parsed = parsePresetJsonText(text);
+        const analysis = analyzePresetConflicts(
+          { layouts, backgrounds, stickers },
+          parsed
+        );
+
+        log.info("Parsed JSON preset for import", {
+          fileName: file.name,
+          layouts: analysis.layouts.total,
+          layoutsConflicts: analysis.layouts.conflicts.length,
+          backgrounds: analysis.backgrounds.total,
+          backgroundsConflicts: analysis.backgrounds.conflicts.length,
+          stickers: analysis.stickers.total,
+          stickersConflicts: analysis.stickers.conflicts.length,
+        });
+
+        setImportModal({
+          fileName: file.name,
+          parsed,
+          analysis,
+          selected: {
+            layouts: analysis.layouts.present,
+            backgrounds: analysis.backgrounds.present,
+            stickers: analysis.stickers.present,
+          },
+          modes: {
+            layouts: "overwrite",
+            backgrounds: "overwrite",
+            stickers: "overwrite",
+          },
+          applying: false,
+          error: null,
+        });
+      } catch (err) {
+        log.warn("Invalid JSON preset file", {
+          fileName: file.name,
+          error: err?.message,
+        });
+        flashSaved(err?.message || "File JSON preset tidak valid", "error");
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const setImportCategoryMode = (catKey, mode) => {
+    setImportModal((prev) =>
+      prev ? { ...prev, modes: { ...prev.modes, [catKey]: mode } } : prev
+    );
+  };
+
+  const setAllImportConflictModes = (mode) => {
+    setImportModal((prev) =>
+      prev
+        ? {
+            ...prev,
+            modes: {
+              layouts: mode,
+              backgrounds: mode,
+              stickers: mode,
+            },
+          }
+        : prev
+    );
+  };
+
+  const toggleImportCategory = (catKey) => {
+    setImportModal((prev) =>
+      prev
+        ? {
+            ...prev,
+            selected: { ...prev.selected, [catKey]: !prev.selected[catKey] },
+          }
+        : prev
+    );
+  };
+
+  const handleApplyPresetImport = async () => {
+    if (!importModal || importModal.applying) return;
+
+    const { parsed, selected, modes } = importModal;
+    const tasks = [];
+    const summaryParts = [];
+
+    let nextLayouts = null;
+    let nextBackgrounds = null;
+    let nextStickers = null;
+
+    if (selected.layouts && parsed.layouts?.length) {
+      const merged = mergeCategoryItems(layouts, parsed.layouts, modes.layouts);
+      nextLayouts = merged.items;
+      tasks.push({
+        key: "layouts",
+        url: "/api/admin/layouts",
+        data: nextLayouts,
+      });
+      summaryParts.push(`${parsed.layouts.length} layout`);
+    }
+
+    if (selected.backgrounds && parsed.backgrounds?.length) {
+      const merged = mergeCategoryItems(
+        backgrounds,
+        parsed.backgrounds,
+        modes.backgrounds
+      );
+      nextBackgrounds = merged.items;
+      tasks.push({
+        key: "backgrounds",
+        url: "/api/admin/backgrounds",
+        data: nextBackgrounds,
+      });
+      summaryParts.push(`${parsed.backgrounds.length} background`);
+    }
+
+    if (selected.stickers && parsed.stickers?.length) {
+      const merged = mergeCategoryItems(
+        stickers,
+        parsed.stickers,
+        modes.stickers
+      );
+      nextStickers = merged.items;
+      tasks.push({
+        key: "stickers",
+        url: "/api/admin/stickers",
+        data: nextStickers,
+      });
+      summaryParts.push(`${parsed.stickers.length} stiker`);
+    }
+
+    if (!tasks.length) {
+      setImportModal((prev) =>
+        prev
+          ? { ...prev, error: "Pilih minimal satu kategori untuk diimpor." }
+          : prev
+      );
+      return;
+    }
+
+    setImportModal((prev) =>
+      prev ? { ...prev, applying: true, error: null } : prev
+    );
+
+    try {
+      await Promise.all(
+        tasks.map(async (t) => {
+          const res = await fetch(t.url, {
+            method: "PUT",
+            headers: authHeaders,
+            body: JSON.stringify(t.data),
+          });
+          if (!res.ok) {
+            throw new Error(`Gagal menyimpan ${t.key} (HTTP ${res.status})`);
+          }
+        })
+      );
+
+      if (nextLayouts) {
+        setLayouts(nextLayouts);
+        if (
+          nextLayouts.length > 0 &&
+          !nextLayouts.some((l) => l.id === selectedLayoutId)
+        ) {
+          setSelectedLayoutId(nextLayouts[0].id);
+        }
+      }
+      if (nextBackgrounds) setBackgrounds(nextBackgrounds);
+      if (nextStickers) setStickers(nextStickers);
+
+      log.info("Applied JSON preset import", {
+        fileName: importModal.fileName,
+        summary: summaryParts.join(", "),
+        modes,
+      });
+
+      setImportModal(null);
+      flashSaved(`Impor selesai: ${summaryParts.join(", ")}`, "ok");
+    } catch (err) {
+      log.warn("Failed applying JSON preset import", { error: err?.message });
+      setImportModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              applying: false,
+              error: err?.message || "Gagal menyimpan hasil impor ke server.",
+            }
+          : prev
+      );
+    }
+  };
+
+  const activeMeta = SECTION_META[activeTab] || SECTION_META.layouts;
+
+  const storageNavMeta = statusLoading
+    ? "…"
+    : status?.nextcloud?.configured
+    ? status.nextcloud.connected
+      ? "Online"
+      : "Cek"
+    : "Lokal";
+
+  const storageNavClass =
+    status?.nextcloud?.configured && status.nextcloud.connected
+      ? "is-ok"
+      : status?.nextcloud?.configured && !status.nextcloud.connected
+      ? "is-warn"
+      : "";
+
   return (
-    <div style={styles.wrap}>
-      {/* Topbar */}
-      <div style={styles.topbar}>
-        <div style={styles.topbarLeft}>
-          <span style={styles.logoIcon}>⚙</span>
-          <h1 style={styles.title}>Photobox Admin</h1>
+    <div className="admin-shell">
+      {/* Input tersembunyi untuk Impor Preset JSON */}
+      <input
+        ref={presetImportInputRef}
+        type="file"
+        accept=".json,application/json"
+        style={{ display: "none" }}
+        onChange={handleImportPresetFile}
+      />
+
+      {/* Sidebar Navigasi */}
+      <aside className="admin-sidebar" aria-label="Navigasi Admin">
+        <div className="admin-brand">
+          <div className="admin-brand-left">
+            <span className="admin-brand-mark">
+              <IconSliders size={16} />
+            </span>
+            <div>
+              <div className="admin-brand-title">
+                {settings.boothName?.trim() || "Photobox"}
+              </div>
+              <div className="admin-brand-sub">Konsol Admin</div>
+            </div>
+          </div>
+          <div className="admin-mobile-preset-bar">
+            <button
+              type="button"
+              className="admin-btn-secondary admin-btn-sm"
+              onClick={() => handleExportPreset("all")}
+              title="Ekspor semua preset ke JSON"
+            >
+              <IconDownload size={14} />
+              <span>Ekspor</span>
+            </button>
+            <button
+              type="button"
+              className="admin-btn-secondary admin-btn-sm"
+              onClick={() => presetImportInputRef.current?.click()}
+              title="Impor preset JSON"
+            >
+              <IconUpload size={14} />
+              <span>Impor</span>
+            </button>
+          </div>
         </div>
-        <button style={styles.closeBtn} onClick={onClose}>
-          ✕ Tutup
-        </button>
-      </div>
 
-      {/* Tabs */}
-      <div style={styles.tabsRow}>
-        <button
-          style={{
-            ...styles.tabBtn,
-            ...(activeTab === "layouts" ? styles.tabBtnActive : {}),
-          }}
-          onClick={() => setActiveTab("layouts")}
-        >
-          🖼 Kelola Frame & Layout ({layouts.length})
-        </button>
-        <button
-          style={{
-            ...styles.tabBtn,
-            ...(activeTab === "storage" ? styles.tabBtnActive : {}),
-          }}
-          onClick={() => setActiveTab("storage")}
-        >
-          ☁ Status Penyimpanan (Nextcloud)
-        </button>
-        <button
-          style={{
-            ...styles.tabBtn,
-            ...(activeTab === "backgrounds" ? styles.tabBtnActive : {}),
-          }}
-          onClick={() => setActiveTab("backgrounds")}
-        >
-          🎨 Background ({backgrounds.length})
-        </button>
-        <button
-          style={{
-            ...styles.tabBtn,
-            ...(activeTab === "stickers" ? styles.tabBtnActive : {}),
-          }}
-          onClick={() => setActiveTab("stickers")}
-        >
-          ⭐ Kelola Stiker PNG ({stickers.length})
-        </button>
-      </div>
+        <nav className="admin-nav">
+          <button
+            type="button"
+            className={`admin-nav-btn ${activeTab === "layouts" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("layouts")}
+          >
+            <span className="admin-nav-label">
+              <span className="admin-nav-icon">
+                <IconLayout size={17} />
+              </span>
+              <span>Frame & Layout</span>
+            </span>
+            <span className="admin-nav-meta">{layouts.length}</span>
+          </button>
 
-      {saveMsg && <div style={styles.saveToast}>{saveMsg}</div>}
+          <button
+            type="button"
+            className={`admin-nav-btn ${activeTab === "storage" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("storage")}
+          >
+            <span className="admin-nav-label">
+              <span className="admin-nav-icon">
+                <IconServer size={17} />
+              </span>
+              <span>Penyimpanan</span>
+            </span>
+            <span className={`admin-nav-meta ${storageNavClass}`}>
+              {storageNavMeta}
+            </span>
+          </button>
 
-      <div style={styles.content}>
-        {loadingData ? (
-          <p style={styles.muted}>Memuat konfigurasi…</p>
-        ) : (
-          <>
-            {/* ==================================================== */}
-            {/* TAB 1: KELOLA FRAME & LAYOUT                         */}
-            {/* ==================================================== */}
-            {activeTab === "layouts" && (
-              <div style={styles.layoutManagerWrap}>
-                {/* Selector Frame */}
-                <div style={styles.frameSelectorBar}>
-                  <div style={styles.frameChips}>
-                    {layouts.map((l) => (
-                      <button
-                        key={l.id}
-                        style={{
-                          ...styles.frameChip,
-                          ...(l.id === activeLayout?.id
-                            ? styles.frameChipActive
-                            : {}),
-                        }}
-                        onClick={() => setSelectedLayoutId(l.id)}
-                      >
-                        {l.name} ({l.slots?.length || 0} Foto)
-                      </button>
-                    ))}
-                  </div>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    <button style={styles.addFrameBtn} onClick={addLayout}>
-                      + Buat Frame Baru
-                    </button>
-                    <button
-                      style={styles.resetOutlineBtn}
-                      onClick={() => handleResetDefaults("layouts")}
-                      title="Pulihkan seluruh layout & frame bawaan sistem"
-                    >
-                      ↺ Pulihkan Frame Bawaan
-                    </button>
+          <button
+            type="button"
+            className={`admin-nav-btn ${activeTab === "backgrounds" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("backgrounds")}
+          >
+            <span className="admin-nav-label">
+              <span className="admin-nav-icon">
+                <IconPalette size={17} />
+              </span>
+              <span>Background</span>
+            </span>
+            <span className="admin-nav-meta">{backgrounds.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`admin-nav-btn ${activeTab === "stickers" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("stickers")}
+          >
+            <span className="admin-nav-label">
+              <span className="admin-nav-icon">
+                <IconSparkles size={17} />
+              </span>
+              <span>Stiker</span>
+            </span>
+            <span className="admin-nav-meta">{stickers.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`admin-nav-btn ${activeTab === "settings" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("settings")}
+          >
+            <span className="admin-nav-label">
+              <span className="admin-nav-icon">
+                <IconSettings size={17} />
+              </span>
+              <span>Settings</span>
+            </span>
+          </button>
+        </nav>
+
+        <div className="admin-sidebar-footer">
+          <p className="admin-footer-title">Preset JSON lengkap</p>
+          <div className="admin-footer-actions">
+            <button
+              type="button"
+              className="admin-btn-secondary admin-btn-sm"
+              onClick={() => handleExportPreset("all")}
+              title="Ekspor semua layout, background, dan stiker ke JSON"
+            >
+              <IconDownload size={14} />
+              <span>Ekspor</span>
+            </button>
+            <button
+              type="button"
+              className="admin-btn-secondary admin-btn-sm"
+              onClick={() => presetImportInputRef.current?.click()}
+              title="Impor preset JSON (layout, background, dan stiker)"
+            >
+              <IconUpload size={14} />
+              <span>Impor</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Kolom Utama */}
+      <div className="admin-main">
+        <header className="admin-topbar">
+          <div className="admin-breadcrumb">
+            <span>Admin</span>
+            <span className="admin-breadcrumb-sep">/</span>
+            <span className="admin-breadcrumb-current">
+              {activeMeta.breadcrumb}
+            </span>
+          </div>
+
+          <div className="admin-topbar-right">
+            {toast && (
+              <div
+                role="status"
+                className={`admin-toast ${
+                  toast.tone === "warn"
+                    ? "is-warn"
+                    : toast.tone === "error"
+                    ? "is-error"
+                    : ""
+                }`}
+              >
+                {toast.tone === "ok" ? (
+                  <IconCheck size={14} />
+                ) : (
+                  <IconAlert size={14} />
+                )}
+                <span>{toast.text}</span>
+              </div>
+            )}
+            <button
+              type="button"
+              className="admin-btn-secondary admin-btn-sm"
+              onClick={onClose}
+            >
+              <IconClose size={14} />
+              <span>Tutup Admin</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="admin-scroll">
+          <div className="admin-container">
+            {loadingData ? (
+              <>
+                <div className="admin-page-head">
+                  <div>
+                    <h1 className="admin-page-title">{activeMeta.title}</h1>
+                    <p className="admin-page-sub">Memuat konfigurasi booth…</p>
                   </div>
                 </div>
-
-                {activeLayout && (
-                  <div style={styles.layoutEditorGrid}>
-                    {/* Kolom Kiri: Visual Canvas Preview */}
-                    <div style={styles.previewColumn}>
-                      <h3 style={styles.subHeading}>Pratinjau Visual Frame</h3>
-                      <LayoutCanvasPreview layout={activeLayout} />
-
-                      <div style={styles.frameUploadBox}>
-                        <h4 style={styles.boxTitle}>Template Gambar Frame (PNG/JPG)</h4>
-                        <p style={styles.hintText}>
-                          Unggah frame transparan (mis. PNG dengan bingkai & logo).
-                          Gambar ini akan ditaruh di atas foto-foto.
-                        </p>
-                        {activeLayout.frameOverlayUrl ? (
-                          <div style={styles.frameOverlayPreview}>
-                            <img
-                              src={activeLayout.frameOverlayUrl}
-                              alt="Overlay Frame"
-                              style={styles.overlayThumb}
-                            />
-                            <button
-                              style={styles.deleteOverlayBtn}
-                              onClick={handleRemoveFrameOverlay}
-                            >
-                              🗑 Hapus Template Gambar
-                            </button>
-                          </div>
-                        ) : (
-                          <label style={styles.uploadBtnLabel}>
-                            📁 Pilih File Frame PNG/JPG
-                            <input
-                              type="file"
-                              accept="image/png,image/jpeg"
-                              style={{ display: "none" }}
-                              onChange={handleUploadFrameOverlay}
-                            />
-                          </label>
-                        )}
+                <div className="admin-skeleton-grid">
+                  <div className="admin-skeleton-box" />
+                  <div className="admin-skeleton-box" />
+                  <div className="admin-skeleton-box" />
+                </div>
+              </>
+            ) : (
+              <>
+                {/* ==================================================== */}
+                {/* TAB 1: FRAME & LAYOUT                                */}
+                {/* ==================================================== */}
+                {activeTab === "layouts" && (
+                  <>
+                    <div className="admin-page-head">
+                      <div>
+                        <h1 className="admin-page-title">{activeMeta.title}</h1>
+                        <p className="admin-page-sub">{activeMeta.subtitle}</p>
+                      </div>
+                      <div className="admin-actions-row">
+                        <button
+                          type="button"
+                          className="admin-btn-primary"
+                          onClick={addLayout}
+                        >
+                          <IconPlus size={16} />
+                          <span>Buat Frame Baru</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={() => handleExportPreset("layouts")}
+                          title="Ekspor hanya daftar layout ke file JSON"
+                        >
+                          <IconDownload size={15} />
+                          <span>Ekspor</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={() => presetImportInputRef.current?.click()}
+                          title="Impor preset JSON"
+                        >
+                          <IconUpload size={15} />
+                          <span>Impor JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-ghost"
+                          onClick={() => requestResetDefaults("layouts")}
+                          title="Pulihkan seluruh frame bawaan"
+                        >
+                          <IconRotateCcw size={15} />
+                          <span>Pulihkan</span>
+                        </button>
                       </div>
                     </div>
 
-                    {/* Kolom Kanan: Pengaturan Ukuran & Penataan Slot Foto */}
-                    <div style={styles.settingsColumn}>
-                      <div style={styles.sectionCard}>
-                        <h3 style={styles.subHeading}>Informasi Frame</h3>
-                        <div style={styles.fieldRow}>
-                          <label style={styles.label}>Nama Frame</label>
-                          <input
-                            style={styles.input}
-                            value={activeLayout.name}
-                            onChange={(e) =>
-                              updateActiveLayoutField("name", e.target.value)
-                            }
-                            onBlur={commitActiveLayout}
-                          />
-                        </div>
+                    {/* Pemilih Frame */}
+                    <div className="admin-frame-strip" role="tablist">
+                      {layouts.map((l) => (
+                        <button
+                          key={l.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={l.id === activeLayout?.id}
+                          className={`admin-frame-tab ${
+                            l.id === activeLayout?.id ? "is-active" : ""
+                          }`}
+                          onClick={() => setSelectedLayoutId(l.id)}
+                        >
+                          <span>{l.name}</span>
+                          <span className="admin-frame-tab-count">
+                            {l.slots?.length || 0} slot
+                          </span>
+                        </button>
+                      ))}
+                    </div>
 
-                        <div style={styles.fieldRow}>
-                          <label style={styles.label}>Preset Kertas</label>
-                          <div style={styles.presetButtons}>
-                            <button
-                              style={styles.presetBtn}
-                              onClick={() => applyPaperPreset("strip-2x6")}
-                            >
-                              Strip 2x6 (600x1800)
-                            </button>
-                            <button
-                              style={styles.presetBtn}
-                              onClick={() => applyPaperPreset("4r-portrait")}
-                            >
-                              4R Tegak (1200x1800)
-                            </button>
-                            <button
-                              style={styles.presetBtn}
-                              onClick={() => applyPaperPreset("4r-landscape")}
-                            >
-                              4R Lebar (1800x1200)
-                            </button>
-                            <button
-                              style={styles.presetBtn}
-                              onClick={() => applyPaperPreset("3r-portrait")}
-                            >
-                              3R (900x1200)
-                            </button>
-                          </div>
-                        </div>
+                    {activeLayout && (
+                      <div className="admin-layout-grid">
+                        {/* Kolom Kiri: Live Preview + Overlay Frame */}
+                        <div className="admin-preview-sticky">
+                          <div className="admin-panel">
+                            <div className="admin-panel-head">
+                              <div>
+                                <h2 className="admin-panel-title">
+                                  Pratinjau Frame
+                                </h2>
+                                <p className="admin-panel-desc">
+                                  Skala proporsional dengan koordinat slot aktif.
+                                </p>
+                              </div>
+                            </div>
 
-                        <div style={styles.inlineInputs}>
-                          <div style={{ flex: 1 }}>
-                            <label style={styles.label}>Label Kertas</label>
-                            <input
-                              style={styles.input}
-                              value={activeLayout.paperHint || ""}
-                              onChange={(e) =>
-                                updateActiveLayoutField("paperHint", e.target.value)
-                              }
-                              onBlur={commitActiveLayout}
-                            />
-                          </div>
-                          <div style={{ width: 110 }}>
-                            <label style={styles.label}>Lebar (px)</label>
-                            <input
-                              type="number"
-                              style={styles.input}
-                              value={activeLayout.canvasWidth}
-                              onChange={(e) =>
-                                updateActiveLayoutField(
-                                  "canvasWidth",
-                                  Number(e.target.value)
-                                )
-                              }
-                              onBlur={commitActiveLayout}
-                            />
-                          </div>
-                          <div style={{ width: 110 }}>
-                            <label style={styles.label}>Tinggi (px)</label>
-                            <input
-                              type="number"
-                              style={styles.input}
-                              value={activeLayout.canvasHeight}
-                              onChange={(e) =>
-                                updateActiveLayoutField(
-                                  "canvasHeight",
-                                  Number(e.target.value)
-                                )
-                              }
-                              onBlur={commitActiveLayout}
-                            />
-                          </div>
-                        </div>
-                      </div>
+                            <LayoutCanvasPreview layout={activeLayout} />
 
-                      {/* Urutan Layer Foto */}
-                      <div style={styles.sectionCard}>
-                        <div style={styles.cardHeaderRow}>
-                          <div>
-                            <h3 style={styles.subHeading}>
-                              Layer Foto ({activeLayout.slots?.length || 0})
-                            </h3>
-                            <span style={styles.hintText}>
-                              Urutan menentukan Foto Pertama, Kedua, Ketiga yang dipilih user.
-                            </span>
-                          </div>
-                          <button style={styles.smallAddBtn} onClick={addSlot}>
-                            + Tambah Slot Foto
-                          </button>
-                        </div>
+                            <hr className="admin-divider" />
 
-                        <div style={styles.slotsList}>
-                          {(activeLayout.slots || []).map((slot, i) => (
-                            <div key={i} style={styles.slotCard}>
-                              <div style={styles.slotCardHeader}>
-                                <div style={styles.slotOrderBadge}>
-                                  Layer #{i + 1}
+                            <div className="admin-field">
+                              <span className="admin-label">
+                                Template Gambar Frame (PNG/JPG)
+                              </span>
+                              <p
+                                className="admin-panel-desc"
+                                style={{ marginBottom: 6 }}
+                              >
+                                Gambar overlay transparan diletakkan di lapisan
+                                paling atas foto.
+                              </p>
+
+                              {activeLayout.frameOverlayUrl ? (
+                                <div className="admin-overlay-row">
+                                  <img
+                                    src={activeLayout.frameOverlayUrl}
+                                    alt="Overlay Frame"
+                                    className="admin-overlay-thumb"
+                                  />
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      gap: 8,
+                                      flexWrap: "wrap",
+                                      flex: 1,
+                                    }}
+                                  >
+                                    <label className="admin-btn-secondary admin-btn-sm">
+                                      <IconImagePlus size={14} />
+                                      <span>Ganti</span>
+                                      <input
+                                        type="file"
+                                        accept="image/png,image/jpeg"
+                                        style={{ display: "none" }}
+                                        onChange={handleUploadFrameOverlay}
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      className="admin-btn-danger admin-btn-sm"
+                                      onClick={handleRemoveFrameOverlay}
+                                    >
+                                      <IconTrash size={14} />
+                                      <span>Hapus</span>
+                                    </button>
+                                  </div>
                                 </div>
+                              ) : (
+                                <label
+                                  className="admin-btn-secondary"
+                                  style={{ width: "100%" }}
+                                >
+                                  <IconUpload size={15} />
+                                  <span>Unggah Overlay PNG / JPG</span>
+                                  <input
+                                    type="file"
+                                    accept="image/png,image/jpeg"
+                                    style={{ display: "none" }}
+                                    onChange={handleUploadFrameOverlay}
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Kolom Kanan: Pengaturan Kanvas & Daftar Slot */}
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 20,
+                          }}
+                        >
+                          <div className="admin-panel">
+                            <div className="admin-panel-head">
+                              <h2 className="admin-panel-title">
+                                Pengaturan Kanvas
+                              </h2>
+                              <button
+                                type="button"
+                                className="admin-btn-danger admin-btn-sm"
+                                onClick={deleteActiveLayout}
+                              >
+                                <IconTrash size={14} />
+                                <span>Hapus Frame</span>
+                              </button>
+                            </div>
+
+                            <div className="admin-field">
+                              <label
+                                htmlFor="admin-frame-name"
+                                className="admin-label"
+                              >
+                                Nama Frame
+                              </label>
+                              <input
+                                id="admin-frame-name"
+                                className="admin-input"
+                                value={activeLayout.name}
+                                onChange={(e) =>
+                                  updateActiveLayoutField("name", e.target.value)
+                                }
+                                onBlur={commitActiveLayout}
+                              />
+                            </div>
+
+                            <div className="admin-field">
+                              <span className="admin-label">Preset Kertas</span>
+                              <div className="admin-preset-grid">
+                                {PAPER_PRESETS.map((p) => (
+                                  <button
+                                    key={p.key}
+                                    type="button"
+                                    className="admin-preset-btn"
+                                    onClick={() => applyPaperPreset(p.key)}
+                                  >
+                                    {p.label}{" "}
+                                    <span
+                                      className="tabular-nums"
+                                      style={{ color: "#7D86A0", marginLeft: 4 }}
+                                    >
+                                      {p.dims}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="admin-dims-grid">
+                              <div className="admin-field">
+                                <label
+                                  htmlFor="admin-paper-hint"
+                                  className="admin-label"
+                                >
+                                  Label Kertas
+                                </label>
                                 <input
-                                  style={styles.slotLabelInput}
-                                  value={slot.label || `Foto ${i + 1}`}
-                                  placeholder={`Nama slot (misal: Foto ${i + 1})`}
+                                  id="admin-paper-hint"
+                                  className="admin-input"
+                                  value={activeLayout.paperHint || ""}
                                   onChange={(e) =>
-                                    updateSlot(i, "label", e.target.value)
+                                    updateActiveLayoutField(
+                                      "paperHint",
+                                      e.target.value
+                                    )
                                   }
                                   onBlur={commitActiveLayout}
                                 />
-                                <div style={styles.layerOrderBtns}>
-                                  <button
-                                    style={styles.orderArrowBtn}
-                                    disabled={i === 0}
-                                    onClick={() => moveSlotLayer(i, i - 1)}
-                                    title="Pindah urutan naik"
-                                  >
-                                    ▲
-                                  </button>
-                                  <button
-                                    style={styles.orderArrowBtn}
-                                    disabled={i === activeLayout.slots.length - 1}
-                                    onClick={() => moveSlotLayer(i, i + 1)}
-                                    title="Pindah urutan turun"
-                                  >
-                                    ▼
-                                  </button>
-                                  <button
-                                    style={styles.slotDeleteBtn}
-                                    onClick={() => removeSlot(i)}
-                                    title="Hapus slot ini"
-                                  >
-                                    ✕
-                                  </button>
-                                </div>
                               </div>
-
-                              <div style={styles.slotCoordinatesRow}>
-                                <div style={styles.coordField}>
-                                  <span style={styles.coordLabel}>X:</span>
-                                  <input
-                                    type="number"
-                                    style={styles.coordInput}
-                                    value={slot.x}
-                                    onChange={(e) =>
-                                      updateSlot(i, "x", e.target.value)
-                                    }
-                                    onBlur={commitActiveLayout}
-                                  />
-                                </div>
-                                <div style={styles.coordField}>
-                                  <span style={styles.coordLabel}>Y:</span>
-                                  <input
-                                    type="number"
-                                    style={styles.coordInput}
-                                    value={slot.y}
-                                    onChange={(e) =>
-                                      updateSlot(i, "y", e.target.value)
-                                    }
-                                    onBlur={commitActiveLayout}
-                                  />
-                                </div>
-                                <div style={styles.coordField}>
-                                  <span style={styles.coordLabel}>W:</span>
-                                  <input
-                                    type="number"
-                                    style={styles.coordInput}
-                                    value={slot.width}
-                                    onChange={(e) =>
-                                      updateSlot(i, "width", e.target.value)
-                                    }
-                                    onBlur={commitActiveLayout}
-                                  />
-                                </div>
-                                <div style={styles.coordField}>
-                                  <span style={styles.coordLabel}>H:</span>
-                                  <input
-                                    type="number"
-                                    style={styles.coordInput}
-                                    value={slot.height}
-                                    onChange={(e) =>
-                                      updateSlot(i, "height", e.target.value)
-                                    }
-                                    onBlur={commitActiveLayout}
-                                  />
-                                </div>
+                              <div className="admin-field">
+                                <label
+                                  htmlFor="admin-canvas-w"
+                                  className="admin-label"
+                                >
+                                  Lebar (px)
+                                </label>
+                                <input
+                                  id="admin-canvas-w"
+                                  type="number"
+                                  className="admin-input admin-input-num"
+                                  value={activeLayout.canvasWidth}
+                                  onChange={(e) =>
+                                    updateActiveLayoutField(
+                                      "canvasWidth",
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  onBlur={commitActiveLayout}
+                                />
+                              </div>
+                              <div className="admin-field">
+                                <label
+                                  htmlFor="admin-canvas-h"
+                                  className="admin-label"
+                                >
+                                  Tinggi (px)
+                                </label>
+                                <input
+                                  id="admin-canvas-h"
+                                  type="number"
+                                  className="admin-input admin-input-num"
+                                  value={activeLayout.canvasHeight}
+                                  onChange={(e) =>
+                                    updateActiveLayoutField(
+                                      "canvasHeight",
+                                      Number(e.target.value)
+                                    )
+                                  }
+                                  onBlur={commitActiveLayout}
+                                />
                               </div>
                             </div>
-                          ))}
+                          </div>
+
+                          <div className="admin-panel">
+                            <div className="admin-panel-head">
+                              <div>
+                                <h2 className="admin-panel-title">
+                                  Urutan Layer Foto (
+                                  <span className="tabular-nums">
+                                    {activeLayout.slots?.length || 0}
+                                  </span>
+                                  )
+                                </h2>
+                                <p className="admin-panel-desc">
+                                  Menentukan urutan foto pertama, kedua, dan
+                                  seterusnya saat sesi pemotretan.
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                className="admin-btn-secondary admin-btn-sm"
+                                onClick={addSlot}
+                              >
+                                <IconPlus size={14} />
+                                <span>Tambah Slot</span>
+                              </button>
+                            </div>
+
+                            <div className="admin-slot-list">
+                              {(activeLayout.slots || []).map((slot, i) => (
+                                <div key={i} className="admin-slot-row">
+                                  <div className="admin-slot-top">
+                                    <span className="admin-slot-idx">
+                                      #{i + 1}
+                                    </span>
+                                    <input
+                                      className="admin-input"
+                                      style={{ minHeight: 36 }}
+                                      value={slot.label || `Foto ${i + 1}`}
+                                      placeholder={`Nama slot (mis. Foto ${i + 1})`}
+                                      onChange={(e) =>
+                                        updateSlot(i, "label", e.target.value)
+                                      }
+                                      onBlur={commitActiveLayout}
+                                    />
+                                    <div style={{ display: "flex", gap: 4 }}>
+                                      <button
+                                        type="button"
+                                        className="admin-btn-icon"
+                                        disabled={i === 0}
+                                        onClick={() => moveSlotLayer(i, i - 1)}
+                                        title="Pindah urutan naik"
+                                        aria-label="Pindah urutan naik"
+                                      >
+                                        <IconChevronUp size={15} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="admin-btn-icon"
+                                        disabled={
+                                          i === activeLayout.slots.length - 1
+                                        }
+                                        onClick={() => moveSlotLayer(i, i + 1)}
+                                        title="Pindah urutan turun"
+                                        aria-label="Pindah urutan turun"
+                                      >
+                                        <IconChevronDown size={15} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="admin-btn-icon is-danger"
+                                        onClick={() => removeSlot(i)}
+                                        title="Hapus slot ini"
+                                        aria-label="Hapus slot"
+                                      >
+                                        <IconTrash size={14} />
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="admin-slot-coords">
+                                    <label className="admin-coord-cell">
+                                      <span className="admin-coord-key">X</span>
+                                      <input
+                                        type="number"
+                                        className="admin-coord-input"
+                                        value={slot.x}
+                                        onChange={(e) =>
+                                          updateSlot(i, "x", e.target.value)
+                                        }
+                                        onBlur={commitActiveLayout}
+                                      />
+                                    </label>
+                                    <label className="admin-coord-cell">
+                                      <span className="admin-coord-key">Y</span>
+                                      <input
+                                        type="number"
+                                        className="admin-coord-input"
+                                        value={slot.y}
+                                        onChange={(e) =>
+                                          updateSlot(i, "y", e.target.value)
+                                        }
+                                        onBlur={commitActiveLayout}
+                                      />
+                                    </label>
+                                    <label className="admin-coord-cell">
+                                      <span className="admin-coord-key">W</span>
+                                      <input
+                                        type="number"
+                                        className="admin-coord-input"
+                                        value={slot.width}
+                                        onChange={(e) =>
+                                          updateSlot(i, "width", e.target.value)
+                                        }
+                                        onBlur={commitActiveLayout}
+                                      />
+                                    </label>
+                                    <label className="admin-coord-cell">
+                                      <span className="admin-coord-key">H</span>
+                                      <input
+                                        type="number"
+                                        className="admin-coord-input"
+                                        value={slot.height}
+                                        onChange={(e) =>
+                                          updateSlot(
+                                            i,
+                                            "height",
+                                            e.target.value
+                                          )
+                                        }
+                                        onBlur={commitActiveLayout}
+                                      />
+                                    </label>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
                         </div>
-
-                        <button
-                          style={styles.deleteLayoutBtn}
-                          onClick={deleteActiveLayout}
-                        >
-                          🗑 Hapus Frame Ini
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* ==================================================== */}
-            {/* TAB 2: STATUS PENYIMPANAN (NEXTCLOUD & LOKAL)        */}
-            {/* ==================================================== */}
-            {activeTab === "storage" && (
-              <div style={styles.storageTabWrap}>
-                <div style={styles.sectionHeaderRow}>
-                  <h2 style={styles.sectionTitle}>
-                    Status Penyimpanan & Pengunggahan Foto
-                  </h2>
-                  <button
-                    style={styles.refreshBtn}
-                    onClick={loadStatus}
-                    disabled={statusLoading}
-                  >
-                    {statusLoading ? "Memeriksa…" : "🔄 Uji Ulang Koneksi"}
-                  </button>
-                </div>
-
-                <div style={styles.storageCardsGrid}>
-                  {/* Nextcloud Card */}
-                  <div style={styles.storageCard}>
-                    <div style={styles.storageCardHeader}>
-                      <span style={styles.storageIcon}>☁</span>
-                      <h3 style={styles.storageCardTitle}>Nextcloud (WebDAV & Public Share)</h3>
-                    </div>
-
-                    {status?.nextcloud?.configured ? (
-                      status.nextcloud.connected ? (
-                        <div style={styles.statusSuccessBox}>
-                          <b>✓ Terhubung ke Nextcloud WebDAV</b>
-                        </div>
-                      ) : (
-                        <div style={styles.statusWarningBox}>
-                          <b>⚠ Gagal terhubung ke Nextcloud</b>
-                          <p style={styles.storageDetail}>
-                            {status.nextcloud.detail}
-                          </p>
-                        </div>
-                      )
-                    ) : (
-                      <div style={styles.statusMutedBox}>
-                        <i>Belum Dikonfigurasi (Opsional)</i>
-                        <p style={styles.storageDetail}>
-                          Mendukung upload otomatis via Nextcloud WebDAV API.
-                        </p>
                       </div>
                     )}
-                  </div>
+                  </>
+                )}
 
-                  {/* Local Disk Card */}
-                  <div style={styles.storageCard}>
-                    <div style={styles.storageCardHeader}>
-                      <span style={styles.storageIcon}>💾</span>
-                      <h3 style={styles.storageCardTitle}>Penyimpanan Lokal (Fail-Safe)</h3>
-                    </div>
-                    <div style={styles.statusSuccessBox}>
-                      <b>✓ Selalu Aktif</b>
-                      <p style={styles.storageDetail}>
-                        Direktori: <code>{status?.local?.directory || "./data"}/uploads</code>
-                      </p>
-                      <small style={styles.hintText}>
-                        Setiap sesi foto dijamin tersimpan ke folder ini, sehingga data
-                        tidak akan pernah hilang meskipun jaringan NAS sedang terputus.
-                      </small>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* ==================================================== */}
-            {/* TAB 3: KELOLA BACKGROUND TEMA                        */}
-            {/* ==================================================== */}
-            {activeTab === "backgrounds" && (
-              <div style={styles.bgTabWrap}>
-                <div style={styles.sectionHeaderRow}>
-                  <h2 style={styles.sectionTitle}>Tema Background</h2>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    <button
-                      style={styles.addBtn}
-                      onClick={() => {
-                        const newBg = {
-                          id: `bg-${Date.now()}`,
-                          name: "Warna Baru",
-                          thumbColor: "#F3C9BE",
-                        };
-                        saveBackgrounds([...backgrounds, newBg]);
-                      }}
-                    >
-                      + Tambah Background
-                    </button>
-                    <button
-                      style={styles.resetOutlineBtn}
-                      onClick={() => handleResetDefaults("backgrounds")}
-                      title="Pulihkan seluruh background bawaan sistem"
-                    >
-                      ↺ Pulihkan Background Bawaan
-                    </button>
-                  </div>
-                </div>
-
-                <div style={styles.bgGrid}>
-                  {backgrounds.map((bg) => (
-                    <div key={bg.id} style={styles.bgCard}>
-                      <div
-                        style={{
-                          ...styles.bgSwatchPreview,
-                          background: bg.thumbColor,
-                        }}
-                      />
-                      <div style={styles.fieldRow}>
-                        <label style={styles.label}>Nama Tema</label>
-                        <input
-                          style={styles.input}
-                          value={bg.name}
-                          onChange={(e) => {
-                            const next = backgrounds.map((b) =>
-                              b.id === bg.id ? { ...b, name: e.target.value } : b
-                            );
-                            setBackgrounds(next);
-                          }}
-                          onBlur={() => saveBackgrounds(backgrounds)}
-                        />
+                {/* ==================================================== */}
+                {/* TAB 2: STATUS PENYIMPANAN (NEXTCLOUD & LOKAL)        */}
+                {/* ==================================================== */}
+                {activeTab === "storage" && (
+                  <>
+                    <div className="admin-page-head">
+                      <div>
+                        <h1 className="admin-page-title">{activeMeta.title}</h1>
+                        <p className="admin-page-sub">{activeMeta.subtitle}</p>
                       </div>
-                      <div style={styles.fieldRow}>
-                        <label style={styles.label}>Warna Hex</label>
-                        <input
-                          type="color"
-                          style={styles.colorInput}
-                          value={bg.thumbColor}
-                          onChange={(e) => {
-                            const next = backgrounds.map((b) =>
-                              b.id === bg.id
-                                ? { ...b, thumbColor: e.target.value }
-                                : b
-                            );
-                            saveBackgrounds(next);
-                          }}
-                        />
-                      </div>
-                      <button
-                        style={styles.deleteBtn}
-                        onClick={() =>
-                          saveBackgrounds(
-                            backgrounds.filter((b) => b.id !== bg.id)
-                          )
-                        }
-                      >
-                        🗑 Hapus
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* ==================================================== */}
-            {/* TAB 4: KELOLA STIKER PNG                            */}
-            {/* ==================================================== */}
-            {activeTab === "stickers" && (
-              <div style={styles.bgTabWrap}>
-                <div style={styles.sectionHeaderRow}>
-                  <div>
-                    <h2 style={styles.sectionTitle}>
-                      Koleksi Stiker Photobox ({stickers.length})
-                    </h2>
-                    <p style={{ margin: "4px 0 0", fontSize: 12, color: "#6D6457" }}>
-                      Unggah stiker PNG transparan untuk didekorasikan oleh pengguna di bilik foto.
-                    </p>
-                  </div>
-                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    <label style={styles.addBtn} className="btn-interactive">
-                      + Unggah Stiker PNG
-                      <input
-                        type="file"
-                        accept="image/png,image/webp,image/svg+xml"
-                        style={{ display: "none" }}
-                        onChange={handleUploadSticker}
-                      />
-                    </label>
-                    <button
-                      style={styles.resetOutlineBtn}
-                      onClick={() => handleResetDefaults("stickers")}
-                      title="Pulihkan seluruh stiker bawaan sistem"
-                    >
-                      ↺ Pulihkan Stiker Bawaan
-                    </button>
-                  </div>
-                </div>
-
-                <div style={styles.stickerGrid}>
-                  {stickers.map((s) => (
-                    <div key={s.id} style={styles.stickerCard}>
-                      <div style={styles.stickerThumbBox}>
-                        <img
-                          src={s.src}
-                          alt={s.name}
-                          style={styles.stickerThumbImg}
-                        />
-                      </div>
-                      <div style={styles.fieldRow}>
-                        <label style={styles.label}>Nama Stiker</label>
-                        <input
-                          style={styles.input}
-                          value={s.name}
-                          onChange={(e) => {
-                            const next = stickers.map((item) =>
-                              item.id === s.id
-                                ? { ...item, name: e.target.value }
-                                : item
-                            );
-                            setStickers(next);
-                          }}
-                          onBlur={() => saveStickers(stickers)}
-                        />
-                      </div>
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          marginTop: 4,
-                        }}
-                      >
-                        <span style={{ fontSize: 11, color: "#8A8073" }}>
-                          {s.width || 200} × {s.height || 200} px
-                        </span>
+                      <div className="admin-actions-row">
                         <button
-                          style={styles.deleteBtn}
-                          onClick={() => {
-                            saveStickers(
-                              stickers.filter((item) => item.id !== s.id)
-                            );
-                          }}
+                          type="button"
+                          className="admin-btn-primary"
+                          onClick={handlePingNextcloud}
+                          disabled={pingLoading}
                         >
-                          🗑 Hapus
+                          <IconActivity size={16} />
+                          <span>
+                            {pingLoading ? "Mem-ping…" : "Ping Nextcloud"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={loadStatus}
+                          disabled={statusLoading}
+                        >
+                          <IconRefresh size={15} />
+                          <span>
+                            {statusLoading ? "Memeriksa…" : "Periksa Ulang"}
+                          </span>
                         </button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              </div>
+
+                    <div className="admin-storage-grid">
+                      {/* Panel Nextcloud */}
+                      <div className="admin-panel">
+                        <div className="admin-panel-head">
+                          <h2 className="admin-panel-title">
+                            <IconCloud size={18} />
+                            <span>Nextcloud WebDAV</span>
+                          </h2>
+                          <button
+                            type="button"
+                            className="admin-btn-secondary admin-btn-sm"
+                            onClick={handlePingNextcloud}
+                            disabled={pingLoading}
+                          >
+                            <IconActivity size={14} />
+                            <span>{pingLoading ? "Ping…" : "Ping"}</span>
+                          </button>
+                        </div>
+
+                        {status?.nextcloud?.configured ? (
+                          status.nextcloud.connected ? (
+                            <div
+                              style={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 8,
+                              }}
+                            >
+                              <div className="admin-status-line admin-status-ok">
+                                <IconCheck size={16} />
+                                <span>Terhubung ke Nextcloud WebDAV</span>
+                              </div>
+                              {status.nextcloud.url && (
+                                <div className="admin-panel-desc">
+                                  Server:{" "}
+                                  <code className="admin-code">
+                                    {status.nextcloud.url}
+                                  </code>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div
+                              style={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 8,
+                              }}
+                            >
+                              <div className="admin-status-line admin-status-warn">
+                                <IconAlert size={16} />
+                                <span>Gagal terhubung ke Nextcloud</span>
+                              </div>
+                              <p className="admin-panel-desc">
+                                {status.nextcloud.detail}
+                              </p>
+                            </div>
+                          )
+                        ) : (
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 6,
+                            }}
+                          >
+                            <div className="admin-status-line admin-status-muted">
+                              <span>Belum dikonfigurasi (opsional)</span>
+                            </div>
+                            <p className="admin-panel-desc">
+                              Mendukung pengunggahan otomatis serta tautan QR
+                              publik melalui Nextcloud WebDAV API.
+                            </p>
+                          </div>
+                        )}
+
+                        {pingResult && (
+                          <div
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 10,
+                            }}
+                          >
+                            <div className="admin-metrics-strip">
+                              <div className="admin-metric-cell">
+                                <span className="admin-metric-label">
+                                  Status Ping
+                                </span>
+                                <span
+                                  className={`admin-metric-val ${
+                                    pingResult.authenticated
+                                      ? "admin-status-ok"
+                                      : pingResult.reachable
+                                      ? "admin-status-warn"
+                                      : "admin-status-error"
+                                  }`}
+                                >
+                                  {!pingResult.configured
+                                    ? "Belum diatur"
+                                    : pingResult.authenticated
+                                    ? "Online"
+                                    : pingResult.reachable
+                                    ? "Auth gagal"
+                                    : "Offline"}
+                                </span>
+                              </div>
+
+                              {pingResult.latencyMs !== null &&
+                                pingResult.latencyMs !== undefined && (
+                                  <div className="admin-metric-cell">
+                                    <span className="admin-metric-label">
+                                      Ping HTTP
+                                    </span>
+                                    <span className="admin-metric-val">
+                                      {pingResult.latencyMs} ms
+                                      {pingResult.httpStatus
+                                        ? ` · ${pingResult.httpStatus}`
+                                        : ""}
+                                    </span>
+                                  </div>
+                                )}
+
+                              {pingResult.webdavLatencyMs !== null &&
+                                pingResult.webdavLatencyMs !== undefined && (
+                                  <div className="admin-metric-cell">
+                                    <span className="admin-metric-label">
+                                      WebDAV
+                                    </span>
+                                    <span className="admin-metric-val">
+                                      {pingResult.webdavLatencyMs} ms
+                                      {pingResult.webdavStatus
+                                        ? ` · ${pingResult.webdavStatus}`
+                                        : ""}
+                                    </span>
+                                  </div>
+                                )}
+
+                              {pingResult.nextcloudVersion && (
+                                <div className="admin-metric-cell">
+                                  <span className="admin-metric-label">
+                                    Versi
+                                  </span>
+                                  <span className="admin-metric-val">
+                                    v{pingResult.nextcloudVersion}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            {pingResult.detail && (
+                              <p className="admin-panel-desc">
+                                {pingResult.detail}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Panel Penyimpanan Lokal */}
+                      <div className="admin-panel">
+                        <div className="admin-panel-head">
+                          <h2 className="admin-panel-title">
+                            <IconHardDrive size={18} />
+                            <span>Penyimpanan Lokal</span>
+                          </h2>
+                        </div>
+
+                        <div className="admin-status-line admin-status-ok">
+                          <IconCheck size={16} />
+                          <span>Selalu aktif (fail-safe)</span>
+                        </div>
+
+                        <div className="admin-field">
+                          <span className="admin-metric-label">Direktori</span>
+                          <code className="admin-code">
+                            {status?.local?.directory || "./data"}
+                          </code>
+                        </div>
+
+                        <p className="admin-panel-desc">
+                          Setiap sesi foto selalu disimpan ke disk lokal terlebih
+                          dahulu agar hasil cetak tidak hilang saat jaringan
+                          terputus.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Panel Tes Upload Gambar */}
+                    <div className="admin-panel">
+                      <div className="admin-panel-head">
+                        <div>
+                          <h2 className="admin-panel-title">
+                            Tes Unggah Gambar
+                          </h2>
+                          <p className="admin-panel-desc">
+                            Uji penyimpanan langsung ke folder{" "}
+                            <code className="admin-code">_test/</code> di disk
+                            lokal dan Nextcloud WebDAV.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="admin-test-picker">
+                        <input
+                          ref={testUploadInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          style={{ display: "none" }}
+                          onChange={handleSelectTestImage}
+                        />
+
+                        {testImage ? (
+                          <>
+                            <img
+                              src={testImage.dataUrl}
+                              alt="Pratinjau gambar uji"
+                              className="admin-test-thumb"
+                            />
+                            <div style={{ flex: 1, minWidth: 160 }}>
+                              <div
+                                style={{
+                                  fontSize: 14,
+                                  fontWeight: 600,
+                                  color: "#F3F5FA",
+                                }}
+                              >
+                                {testImage.name}
+                              </div>
+                              <div className="admin-panel-desc tabular-nums">
+                                {testImage.sizeKB} KB · Siap diunggah
+                              </div>
+                            </div>
+                            <div className="admin-actions-row">
+                              <button
+                                type="button"
+                                className="admin-btn-secondary admin-btn-sm"
+                                onClick={() =>
+                                  testUploadInputRef.current?.click()
+                                }
+                                disabled={testUploadLoading}
+                              >
+                                Ganti Gambar
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-btn-ghost admin-btn-sm"
+                                onClick={() => setTestImage(null)}
+                                disabled={testUploadLoading}
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="admin-btn-secondary"
+                              onClick={() =>
+                                testUploadInputRef.current?.click()
+                              }
+                              disabled={testUploadLoading}
+                            >
+                              <IconImagePlus size={16} />
+                              <span>Pilih Gambar Uji (Opsional)</span>
+                            </button>
+                            <span className="admin-panel-desc">
+                              Mendukung PNG, JPG, WebP, GIF. Jika dikosongkan,
+                              sistem otomatis membuat gambar sampel.
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="admin-actions-row">
+                        <button
+                          type="button"
+                          className="admin-btn-primary"
+                          disabled={testUploadLoading}
+                          onClick={() => handleRunStorageTestUpload("both")}
+                        >
+                          <IconUpload size={16} />
+                          <span>
+                            {testUploadLoading && testUploadTarget === "both"
+                              ? "Mengunggah ke keduanya…"
+                              : "Tes Upload ke Keduanya"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          disabled={testUploadLoading}
+                          onClick={() => handleRunStorageTestUpload("local")}
+                        >
+                          <IconHardDrive size={15} />
+                          <span>
+                            {testUploadLoading && testUploadTarget === "local"
+                              ? "Mengunggah…"
+                              : "Lokal Saja"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          disabled={testUploadLoading}
+                          onClick={() =>
+                            handleRunStorageTestUpload("nextcloud")
+                          }
+                        >
+                          <IconCloud size={15} />
+                          <span>
+                            {testUploadLoading &&
+                            testUploadTarget === "nextcloud"
+                              ? "Mengunggah…"
+                              : "Nextcloud Saja"}
+                          </span>
+                        </button>
+                      </div>
+
+                      {testUploadResult && (
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 12,
+                          }}
+                        >
+                          {testUploadResult.error ? (
+                            <div className="admin-result-block is-fail">
+                              <div className="admin-status-line admin-status-error">
+                                <IconAlert size={16} />
+                                <span>Tes unggah gagal</span>
+                              </div>
+                              <p className="admin-panel-desc">
+                                {testUploadResult.error}
+                              </p>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="admin-panel-desc">
+                                File uji:{" "}
+                                <code className="admin-code">
+                                  {testUploadResult.fileName}
+                                </code>{" "}
+                                <span className="tabular-nums">
+                                  ({testUploadResult.sizeKB} KB)
+                                </span>
+                              </div>
+
+                              <div className="admin-test-results">
+                                {testUploadResult.local?.attempted && (
+                                  <div
+                                    className={`admin-result-block ${
+                                      testUploadResult.local.ok
+                                        ? "is-ok"
+                                        : "is-fail"
+                                    }`}
+                                  >
+                                    <div className="admin-result-head">
+                                      <span
+                                        className={`admin-status-line ${
+                                          testUploadResult.local.ok
+                                            ? "admin-status-ok"
+                                            : "admin-status-error"
+                                        }`}
+                                      >
+                                        {testUploadResult.local.ok ? (
+                                          <IconCheck size={15} />
+                                        ) : (
+                                          <IconAlert size={15} />
+                                        )}
+                                        <span>
+                                          Penyimpanan Lokal:{" "}
+                                          {testUploadResult.local.ok
+                                            ? "Berhasil"
+                                            : "Gagal"}
+                                        </span>
+                                      </span>
+                                      {testUploadResult.local.durationMs !==
+                                        undefined && (
+                                        <span className="admin-metric-val">
+                                          {testUploadResult.local.durationMs} ms
+                                        </span>
+                                      )}
+                                    </div>
+                                    {testUploadResult.local.path && (
+                                      <div className="admin-panel-desc">
+                                        Path:{" "}
+                                        <code className="admin-code">
+                                          {testUploadResult.local.path}
+                                        </code>
+                                      </div>
+                                    )}
+                                    {testUploadResult.local.error && (
+                                      <p className="admin-panel-desc">
+                                        {testUploadResult.local.error}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+
+                                {testUploadResult.nextcloud?.attempted && (
+                                  <div
+                                    className={`admin-result-block ${
+                                      testUploadResult.nextcloud.ok
+                                        ? "is-ok"
+                                        : testUploadResult.nextcloud.configured
+                                        ? "is-fail"
+                                        : ""
+                                    }`}
+                                  >
+                                    <div className="admin-result-head">
+                                      <span
+                                        className={`admin-status-line ${
+                                          testUploadResult.nextcloud.ok
+                                            ? "admin-status-ok"
+                                            : !testUploadResult.nextcloud
+                                                .configured
+                                            ? "admin-status-muted"
+                                            : "admin-status-error"
+                                        }`}
+                                      >
+                                        {testUploadResult.nextcloud.ok ? (
+                                          <IconCheck size={15} />
+                                        ) : (
+                                          <IconAlert size={15} />
+                                        )}
+                                        <span>
+                                          Nextcloud WebDAV:{" "}
+                                          {testUploadResult.nextcloud.ok
+                                            ? "Berhasil"
+                                            : !testUploadResult.nextcloud
+                                                .configured
+                                            ? "Belum diatur"
+                                            : "Gagal"}
+                                        </span>
+                                      </span>
+                                      {testUploadResult.nextcloud.durationMs !==
+                                        undefined &&
+                                        testUploadResult.nextcloud
+                                          .configured && (
+                                          <span className="admin-metric-val">
+                                            {
+                                              testUploadResult.nextcloud
+                                                .durationMs
+                                            }{" "}
+                                            ms
+                                          </span>
+                                        )}
+                                    </div>
+                                    {testUploadResult.nextcloud.fullPath && (
+                                      <div className="admin-panel-desc">
+                                        Remote:{" "}
+                                        <code className="admin-code">
+                                          {testUploadResult.nextcloud.fullPath}
+                                        </code>
+                                      </div>
+                                    )}
+                                    {testUploadResult.nextcloud.shareUrl &&
+                                      isSafeHttpUrl(
+                                        testUploadResult.nextcloud.shareUrl
+                                      ) && (
+                                        <div
+                                          style={{
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: 6,
+                                          }}
+                                        >
+                                          <a
+                                            href={
+                                              testUploadResult.nextcloud
+                                                .shareUrl
+                                            }
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="admin-link"
+                                          >
+                                            Buka tautan share Nextcloud
+                                          </a>
+                                          <IconExternal size={13} />
+                                        </div>
+                                      )}
+                                    {testUploadResult.nextcloud.error && (
+                                      <p className="admin-panel-desc">
+                                        {testUploadResult.nextcloud.error}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {/* ==================================================== */}
+                {/* TAB 3: TEMA BACKGROUND                               */}
+                {/* ==================================================== */}
+                {activeTab === "backgrounds" && (
+                  <>
+                    <div className="admin-page-head">
+                      <div>
+                        <h1 className="admin-page-title">{activeMeta.title}</h1>
+                        <p className="admin-page-sub">{activeMeta.subtitle}</p>
+                      </div>
+                      <div className="admin-actions-row">
+                        <label className="admin-btn-primary">
+                          <IconImagePlus size={16} />
+                          <span>Unggah Gambar</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/svg+xml,image/*"
+                            multiple
+                            style={{ display: "none" }}
+                            onChange={handleUploadNewBackgroundImages}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={() => {
+                            const newBg = {
+                              id: `bg-${Date.now()}`,
+                              name: "Warna Baru",
+                              thumbColor: "#F3C9BE",
+                            };
+                            saveBackgrounds(
+                              [...backgrounds, newBg],
+                              "Tema warna ditambahkan"
+                            );
+                          }}
+                        >
+                          <IconPlus size={15} />
+                          <span>Warna Polos</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={() => handleExportPreset("backgrounds")}
+                          title="Ekspor hanya daftar background ke JSON"
+                        >
+                          <IconDownload size={15} />
+                          <span>Ekspor</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={() => presetImportInputRef.current?.click()}
+                          title="Impor preset JSON"
+                        >
+                          <IconUpload size={15} />
+                          <span>Impor JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-ghost"
+                          onClick={() => requestResetDefaults("backgrounds")}
+                          title="Pulihkan seluruh background bawaan"
+                        >
+                          <IconRotateCcw size={15} />
+                          <span>Pulihkan</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="admin-bg-grid">
+                      {backgrounds.map((bg) => {
+                        const hasImage = Boolean(bg.imageUrl);
+                        const fitMode =
+                          bg.fitMode === "contain" ? "contain" : "cover";
+
+                        return (
+                          <div key={bg.id} className="admin-bg-tile">
+                            <div
+                              className="admin-bg-stage"
+                              style={{
+                                backgroundColor: bg.thumbColor || "#1C2030",
+                              }}
+                            >
+                              {hasImage && (
+                                <img
+                                  src={bg.imageUrl}
+                                  alt={bg.name}
+                                  className="admin-bg-img"
+                                  style={{ objectFit: fitMode }}
+                                />
+                              )}
+                            </div>
+
+                            <div className="admin-bg-body">
+                              <div className="admin-bg-meta-bar">
+                                <span>
+                                  {hasImage ? "Latar gambar" : "Warna polos"}
+                                </span>
+                                <span className="tabular-nums">
+                                  {hasImage && bg.imageWidth && bg.imageHeight
+                                    ? `${bg.imageWidth}×${bg.imageHeight}`
+                                    : (bg.thumbColor || "#1C2030").toUpperCase()}
+                                </span>
+                              </div>
+
+                              {/* Pratinjau proporsional lintas frame */}
+                              {hasImage && layouts.length > 0 && (
+                                <div className="admin-mini-frames">
+                                  {layouts.slice(0, 4).map((l) => {
+                                    const cw = l.canvasWidth || 1200;
+                                    const ch = l.canvasHeight || 1800;
+                                    const ratio = cw / ch;
+                                    const h = 34;
+                                    const w = Math.max(
+                                      12,
+                                      Math.min(44, Math.round(h * ratio))
+                                    );
+                                    return (
+                                      <div
+                                        key={l.id}
+                                        className="admin-mini-frame-col"
+                                        title={`${l.name} (${cw}×${ch})`}
+                                      >
+                                        <div
+                                          className="admin-mini-frame-box"
+                                          style={{
+                                            width: w,
+                                            height: h,
+                                            backgroundColor:
+                                              bg.thumbColor || "#1C2030",
+                                          }}
+                                        >
+                                          <img
+                                            src={bg.imageUrl}
+                                            alt=""
+                                            style={{
+                                              width: "100%",
+                                              height: "100%",
+                                              objectFit: fitMode,
+                                              display: "block",
+                                            }}
+                                          />
+                                        </div>
+                                        <span className="admin-mini-frame-cap">
+                                          {l.paperHint || l.name}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              <div className="admin-field">
+                                <label className="admin-label">Nama Tema</label>
+                                <input
+                                  className="admin-input"
+                                  value={bg.name}
+                                  onChange={(e) => {
+                                    const next = backgrounds.map((b) =>
+                                      b.id === bg.id
+                                        ? { ...b, name: e.target.value }
+                                        : b
+                                    );
+                                    setBackgrounds(next);
+                                  }}
+                                  onBlur={() => saveBackgrounds(backgrounds)}
+                                />
+                              </div>
+
+                              <div className="admin-field">
+                                <span className="admin-label">
+                                  Gambar Latar
+                                </span>
+                                <div className="admin-actions-row">
+                                  <label
+                                    className="admin-btn-secondary admin-btn-sm"
+                                    style={{ flex: 1 }}
+                                  >
+                                    <IconImagePlus size={14} />
+                                    <span>
+                                      {hasImage
+                                        ? "Ganti Gambar"
+                                        : "Unggah Gambar"}
+                                    </span>
+                                    <input
+                                      type="file"
+                                      accept="image/png,image/jpeg,image/webp,image/svg+xml,image/*"
+                                      style={{ display: "none" }}
+                                      onChange={(e) =>
+                                        handleReplaceBackgroundImage(bg.id, e)
+                                      }
+                                    />
+                                  </label>
+                                  {hasImage && (
+                                    <button
+                                      type="button"
+                                      className="admin-btn-ghost admin-btn-sm"
+                                      onClick={() => {
+                                        const next = backgrounds.map((b) => {
+                                          if (b.id !== bg.id) return b;
+                                          const copy = { ...b };
+                                          delete copy.imageUrl;
+                                          delete copy.imageWidth;
+                                          delete copy.imageHeight;
+                                          return copy;
+                                        });
+                                        saveBackgrounds(
+                                          next,
+                                          "Gambar latar dihapus"
+                                        );
+                                      }}
+                                    >
+                                      Hapus Gambar
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {hasImage && (
+                                <div className="admin-field">
+                                  <span className="admin-label">
+                                    Mode Skala per Frame
+                                  </span>
+                                  <div className="admin-segmented">
+                                    <button
+                                      type="button"
+                                      className={`admin-seg-btn ${
+                                        fitMode === "cover" ? "is-active" : ""
+                                      }`}
+                                      onClick={() => {
+                                        const next = backgrounds.map((b) =>
+                                          b.id === bg.id
+                                            ? { ...b, fitMode: "cover" }
+                                            : b
+                                        );
+                                        saveBackgrounds(next);
+                                      }}
+                                    >
+                                      Isi Penuh
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className={`admin-seg-btn ${
+                                        fitMode === "contain" ? "is-active" : ""
+                                      }`}
+                                      onClick={() => {
+                                        const next = backgrounds.map((b) =>
+                                          b.id === bg.id
+                                            ? { ...b, fitMode: "contain" }
+                                            : b
+                                        );
+                                        saveBackgrounds(next);
+                                      }}
+                                    >
+                                      Muat Utuh
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              <div
+                                style={{
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "space-between",
+                                  gap: 10,
+                                  marginTop: "auto",
+                                  paddingTop: 6,
+                                  borderTop: "1px solid #252B3E",
+                                }}
+                              >
+                                <label className="admin-color-row">
+                                  <input
+                                    type="color"
+                                    className="admin-color-swatch"
+                                    value={bg.thumbColor || "#1C2030"}
+                                    onChange={(e) => {
+                                      const next = backgrounds.map((b) =>
+                                        b.id === bg.id
+                                          ? { ...b, thumbColor: e.target.value }
+                                          : b
+                                      );
+                                      saveBackgrounds(next);
+                                    }}
+                                  />
+                                  <span className="admin-panel-desc">
+                                    {hasImage ? "Fallback" : "Warna"}
+                                  </span>
+                                </label>
+
+                                <button
+                                  type="button"
+                                  className="admin-btn-danger admin-btn-sm"
+                                  onClick={() =>
+                                    saveBackgrounds(
+                                      backgrounds.filter((b) => b.id !== bg.id),
+                                      "Tema dihapus"
+                                    )
+                                  }
+                                >
+                                  <IconTrash size={14} />
+                                  <span>Hapus</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                {/* ==================================================== */}
+                {/* TAB 4: KOLEKSI STIKER                                */}
+                {/* ==================================================== */}
+                {activeTab === "stickers" && (
+                  <>
+                    <div className="admin-page-head">
+                      <div>
+                        <h1 className="admin-page-title">{activeMeta.title}</h1>
+                        <p className="admin-page-sub">{activeMeta.subtitle}</p>
+                      </div>
+                      <div className="admin-actions-row">
+                        <label className="admin-btn-primary">
+                          <IconPlus size={16} />
+                          <span>Unggah Stiker PNG</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/webp,image/svg+xml"
+                            style={{ display: "none" }}
+                            onChange={handleUploadSticker}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={() => handleExportPreset("stickers")}
+                          title="Ekspor hanya koleksi stiker ke JSON"
+                        >
+                          <IconDownload size={15} />
+                          <span>Ekspor</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-secondary"
+                          onClick={() => presetImportInputRef.current?.click()}
+                          title="Impor preset JSON"
+                        >
+                          <IconUpload size={15} />
+                          <span>Impor JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-ghost"
+                          onClick={() => requestResetDefaults("stickers")}
+                          title="Pulihkan seluruh stiker bawaan"
+                        >
+                          <IconRotateCcw size={15} />
+                          <span>Pulihkan</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="admin-sticker-grid">
+                      {stickers.map((s) => (
+                        <div key={s.id} className="admin-sticker-tile">
+                          <div className="admin-sticker-stage">
+                            <img
+                              src={s.src}
+                              alt={s.name}
+                              className="admin-sticker-img"
+                            />
+                          </div>
+                          <div className="admin-sticker-body">
+                            <div className="admin-field">
+                              <label className="admin-label">Nama Stiker</label>
+                              <input
+                                className="admin-input"
+                                value={s.name}
+                                onChange={(e) => {
+                                  const next = stickers.map((item) =>
+                                    item.id === s.id
+                                      ? { ...item, name: e.target.value }
+                                      : item
+                                  );
+                                  setStickers(next);
+                                }}
+                                onBlur={() => saveStickers(stickers)}
+                              />
+                            </div>
+                            <div className="admin-sticker-foot">
+                              <span
+                                className="admin-panel-desc tabular-nums"
+                                style={{ fontSize: 12 }}
+                              >
+                                {s.width || 200} × {s.height || 200} px
+                              </span>
+                              <button
+                                type="button"
+                                className="admin-btn-danger admin-btn-sm"
+                                onClick={() =>
+                                  saveStickers(
+                                    stickers.filter((item) => item.id !== s.id),
+                                    "Stiker dihapus"
+                                  )
+                                }
+                              >
+                                <IconTrash size={14} />
+                                <span>Hapus</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {/* ==================================================== */}
+                {/* TAB 5: SETTINGS (LOGO & NAMA PHOTOBOX)               */}
+                {/* ==================================================== */}
+                {activeTab === "settings" && (
+                  <>
+                    <div className="admin-page-head">
+                      <div>
+                        <h1 className="admin-page-title">{activeMeta.title}</h1>
+                        <p className="admin-page-sub">{activeMeta.subtitle}</p>
+                      </div>
+                      <div className="admin-actions-row">
+                        <button
+                          type="button"
+                          className="admin-btn-primary"
+                          disabled={savingSettings}
+                          onClick={() => saveSettings(settings)}
+                        >
+                          <IconCheck size={16} />
+                          <span>
+                            {savingSettings
+                              ? "Menyimpan…"
+                              : "Simpan Perubahan"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-btn-ghost"
+                          disabled={savingSettings}
+                          onClick={() => requestResetDefaults("settings")}
+                        >
+                          <IconRotateCcw size={15} />
+                          <span>Pulihkan</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="admin-settings-grid">
+                      {/* Kolom Kiri: Form Identitas */}
+                      <div className="admin-panel">
+                        <div className="admin-panel-head">
+                          <div>
+                            <h2 className="admin-panel-title">
+                              Identitas Photobox
+                            </h2>
+                            <p className="admin-panel-desc">
+                              Logo dan nama tampil di bagian atas idle page
+                              serta label strip pratinjau.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="admin-field">
+                          <label
+                            htmlFor="admin-booth-name"
+                            className="admin-label"
+                          >
+                            Nama Photobox
+                          </label>
+                          <input
+                            id="admin-booth-name"
+                            className="admin-input"
+                            maxLength={80}
+                            placeholder="Contoh: Studio Kilat Photobox"
+                            value={settings.boothName}
+                            onChange={(e) =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                boothName: e.target.value,
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                saveSettings(settings);
+                              }
+                            }}
+                            onBlur={() => saveSettings(settings)}
+                          />
+                          <span className="admin-panel-desc">
+                            Maksimal 80 karakter. Jika dikosongkan akan kembali
+                            ke &ldquo;Photobox&rdquo;.
+                          </span>
+                        </div>
+
+                        <hr className="admin-divider" />
+
+                        <div className="admin-field">
+                          <span className="admin-label">Logo Photobox</span>
+                          <div className="admin-logo-stage">
+                            {settings.logoUrl ? (
+                              <img
+                                src={settings.logoUrl}
+                                alt="Logo Photobox"
+                                className="admin-logo-preview-img"
+                              />
+                            ) : (
+                              <>
+                                <IconImagePlus size={24} />
+                                <span className="admin-panel-desc">
+                                  Belum ada logo kustom
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          <div
+                            className="admin-actions-row"
+                            style={{ marginTop: 6 }}
+                          >
+                            <label className="admin-btn-secondary">
+                              <IconUpload size={15} />
+                              <span>
+                                {settings.logoUrl
+                                  ? "Ganti Logo"
+                                  : "Unggah Logo"}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                                style={{ display: "none" }}
+                                onChange={handleUploadLogo}
+                              />
+                            </label>
+                            {settings.logoUrl && (
+                              <button
+                                type="button"
+                                className="admin-btn-danger"
+                                disabled={savingSettings}
+                                onClick={handleRemoveLogo}
+                              >
+                                <IconTrash size={14} />
+                                <span>Hapus Logo</span>
+                              </button>
+                            )}
+                          </div>
+                          <span className="admin-panel-desc">
+                            Disarankan PNG atau SVG berlatar transparan agar
+                            menyatu rapi dengan layar gelap bilik foto.
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Kolom Kanan: Live Preview Idle Page */}
+                      <div className="admin-panel">
+                        <div className="admin-panel-head">
+                          <div>
+                            <h2 className="admin-panel-title">
+                              Pratinjau Idle Page
+                            </h2>
+                            <p className="admin-panel-desc">
+                              Tampilan langsung logo dan nama pada layar utama
+                              tamu.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="admin-idle-preview">
+                          <div className="admin-idle-preview-bar">
+                            {settings.logoUrl && (
+                              <img
+                                src={settings.logoUrl}
+                                alt="Pratinjau logo"
+                                className="admin-idle-preview-logo"
+                              />
+                            )}
+                            <span className="admin-idle-preview-name">
+                              {settings.boothName?.trim() || "Photobox"}
+                            </span>
+                          </div>
+
+                          <div className="admin-idle-preview-hero">
+                            <div
+                              style={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 8,
+                                flex: 1,
+                              }}
+                            >
+                              <div
+                                style={{
+                                  fontFamily: "var(--font-display)",
+                                  fontSize: 22,
+                                  fontWeight: 700,
+                                  lineHeight: 1.1,
+                                  letterSpacing: "-0.025em",
+                                  color: "#F7F8FA",
+                                }}
+                              >
+                                Siap gaya di depan kamera?
+                              </div>
+                              <div
+                                style={{
+                                  fontSize: 12,
+                                  color: "#9AA3BA",
+                                  lineHeight: 1.5,
+                                }}
+                              >
+                                Pilih strip favoritmu, jepret pose terbaik, lalu
+                                cetak atau unduh lewat QR.
+                              </div>
+                              <div
+                                style={{
+                                  marginTop: 6,
+                                  display: "inline-flex",
+                                  alignSelf: "flex-start",
+                                  padding: "7px 14px",
+                                  borderRadius: 8,
+                                  background: "#FFCA3A",
+                                  color: "#13151F",
+                                  fontSize: 12,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                Mulai foto
+                              </div>
+                            </div>
+
+                            <div className="admin-idle-preview-strip">
+                              <div
+                                className="admin-idle-preview-frame"
+                                style={{ background: "#FFCA3A" }}
+                              />
+                              <div
+                                className="admin-idle-preview-frame"
+                                style={{ background: "#FF5D8F" }}
+                              />
+                              <div
+                                className="admin-idle-preview-frame"
+                                style={{ background: "#1C2030" }}
+                              />
+                              <div className="admin-idle-preview-strip-foot">
+                                <span
+                                  style={{
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {settings.boothName?.trim() || "Photobox"}
+                                </span>
+                                <span
+                                  className="tabular-nums"
+                                  style={{ color: "#5A627A" }}
+                                >
+                                  01
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </>
             )}
-          </>
-        )}
+          </div>
+        </div>
       </div>
+
+      {/* ============================================================ */}
+      {/* MODAL KONFIRMASI PULIHKAN BAWAAN                             */}
+      {/* ============================================================ */}
+      {resetConfirm && (
+        <div
+          className="admin-modal-backdrop"
+          onClick={() => !resetting && setResetConfirm(null)}
+        >
+          <div
+            className="admin-modal admin-modal-sm"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pulihkan Template Bawaan"
+          >
+            <div className="admin-modal-head">
+              <div>
+                <h2 className="admin-panel-title">Pulihkan Template Bawaan</h2>
+                <p className="admin-panel-desc">
+                  Muat ulang daftar {resetConfirm.label} default dari sistem.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="admin-btn-icon"
+                disabled={resetting}
+                onClick={() => setResetConfirm(null)}
+                aria-label="Tutup dialog"
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+            <div className="admin-modal-body">
+              <p style={{ margin: 0, fontSize: 14, color: "#C7CEE0" }}>
+                Perubahan kustom pada {resetConfirm.label} saat ini akan
+                digantikan oleh konfigurasi bawaan. Lanjutkan?
+              </p>
+            </div>
+            <div className="admin-modal-foot">
+              <button
+                type="button"
+                className="admin-btn-secondary"
+                disabled={resetting}
+                onClick={() => setResetConfirm(null)}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                className="admin-btn-primary"
+                disabled={resetting}
+                onClick={confirmResetDefaults}
+              >
+                <IconRotateCcw size={15} />
+                <span>{resetting ? "Memulihkan…" : "Pulihkan Bawaan"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL KONFIRMASI IMPOR PRESET JSON (TIMPA / DUPLIKAT)        */}
+      {/* ============================================================ */}
+      {importModal && (
+        <div
+          className="admin-modal-backdrop"
+          onClick={() => !importModal.applying && setImportModal(null)}
+        >
+          <div
+            className="admin-modal"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Impor Preset JSON"
+          >
+            <div className="admin-modal-head">
+              <div>
+                <h2 className="admin-panel-title">Impor Preset JSON</h2>
+                <p className="admin-panel-desc">
+                  File:{" "}
+                  <code className="admin-code">{importModal.fileName}</code>
+                </p>
+              </div>
+              <button
+                type="button"
+                className="admin-btn-icon"
+                disabled={importModal.applying}
+                onClick={() => setImportModal(null)}
+                aria-label="Tutup dialog"
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+
+            <div className="admin-modal-body">
+              {importModal.error && (
+                <div className="admin-result-block is-fail">
+                  <span className="admin-status-line admin-status-error">
+                    <IconAlert size={15} />
+                    <span>{importModal.error}</span>
+                  </span>
+                </div>
+              )}
+
+              {(() => {
+                const totalConflicts = PRESET_CATEGORIES.reduce((sum, cat) => {
+                  const info = importModal.analysis[cat.key];
+                  if (!importModal.selected[cat.key] || !info?.present)
+                    return sum;
+                  return sum + info.conflicts.length;
+                }, 0);
+
+                if (totalConflicts <= 0) return null;
+
+                return (
+                  <div className="admin-conflict-notice">
+                    <div style={{ flex: 1, minWidth: 220 }}>
+                      <div
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: 700,
+                          color: "#FCD34D",
+                        }}
+                      >
+                        Ditemukan{" "}
+                        <span className="tabular-nums">{totalConflicts}</span>{" "}
+                        item yang sama dengan data saat ini
+                      </div>
+                      <p className="admin-panel-desc" style={{ marginTop: 3 }}>
+                        Pilih Timpa untuk mengganti item lama, atau Duplikat
+                        untuk menambahkan sebagai salinan baru.
+                      </p>
+                    </div>
+                    <div className="admin-actions-row">
+                      <button
+                        type="button"
+                        className="admin-btn-secondary admin-btn-sm"
+                        onClick={() => setAllImportConflictModes("overwrite")}
+                      >
+                        Timpa Semua
+                      </button>
+                      <button
+                        type="button"
+                        className="admin-btn-secondary admin-btn-sm"
+                        onClick={() => setAllImportConflictModes("duplicate")}
+                      >
+                        Duplikat Semua
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div>
+                {PRESET_CATEGORIES.map((cat) => {
+                  const info = importModal.analysis[cat.key];
+                  if (!info?.present) return null;
+
+                  const isChecked = Boolean(importModal.selected[cat.key]);
+                  const mode = importModal.modes[cat.key] || "overwrite";
+                  const conflictCount = info.conflicts.length;
+                  const previewNames = info.conflicts
+                    .slice(0, 5)
+                    .map((c) => c.incoming.name || c.existingMatch.name);
+                  const moreCount = Math.max(
+                    0,
+                    conflictCount - previewNames.length
+                  );
+
+                  return (
+                    <div
+                      key={cat.key}
+                      className="admin-import-row"
+                      style={{ opacity: isChecked ? 1 : 0.5 }}
+                    >
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: 12,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={importModal.applying}
+                          onChange={() => toggleImportCategory(cat.key)}
+                          style={{
+                            width: 17,
+                            height: 17,
+                            marginTop: 2,
+                            accentColor: "#FFCA3A",
+                            cursor: "pointer",
+                          }}
+                        />
+                        <div style={{ flex: 1 }}>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "baseline",
+                              justifyContent: "space-between",
+                              gap: 8,
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: 14.5,
+                                fontWeight: 700,
+                                color: "#F3F5FA",
+                              }}
+                            >
+                              {cat.label}
+                            </span>
+                            <span className="admin-panel-desc tabular-nums">
+                              {info.total} {cat.singular}
+                            </span>
+                          </div>
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: 8,
+                              fontSize: 12.5,
+                              marginTop: 2,
+                              color: "#8E97B0",
+                            }}
+                          >
+                            <span className="tabular-nums">
+                              {info.newCount} baru
+                            </span>
+                            <span>·</span>
+                            <span
+                              className={
+                                conflictCount > 0
+                                  ? "admin-status-warn"
+                                  : "admin-status-ok"
+                              }
+                              style={{ fontWeight: 600 }}
+                            >
+                              {conflictCount > 0
+                                ? `${conflictCount} sudah ada`
+                                : "Tidak ada bentrok"}
+                            </span>
+                          </div>
+                        </div>
+                      </label>
+
+                      {isChecked && conflictCount > 0 && (
+                        <div
+                          style={{
+                            paddingLeft: 29,
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 10,
+                          }}
+                        >
+                          <div className="admin-panel-desc">
+                            Item sama:{" "}
+                            <strong style={{ color: "#E2E8F0" }}>
+                              {previewNames.join(", ")}
+                            </strong>
+                            {moreCount > 0 ? ` +${moreCount} lainnya` : ""}
+                          </div>
+
+                          <div className="admin-choice-grid">
+                            <button
+                              type="button"
+                              disabled={importModal.applying}
+                              onClick={() =>
+                                setImportCategoryMode(cat.key, "overwrite")
+                              }
+                              className={`admin-choice-card ${
+                                mode === "overwrite" ? "is-active" : ""
+                              }`}
+                            >
+                              <span className="admin-choice-title">
+                                Timpa (Overwrite)
+                              </span>
+                              <span className="admin-choice-desc">
+                                Ganti {cat.singular} yang sama dengan versi dari
+                                JSON
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={importModal.applying}
+                              onClick={() =>
+                                setImportCategoryMode(cat.key, "duplicate")
+                              }
+                              className={`admin-choice-card ${
+                                mode === "duplicate" ? "is-active" : ""
+                              }`}
+                            >
+                              <span className="admin-choice-title">
+                                Duplikat (Salinan)
+                              </span>
+                              <span className="admin-choice-desc">
+                                Simpan versi lama, tambahkan sebagai salinan
+                                baru
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="admin-modal-foot">
+              <button
+                type="button"
+                className="admin-btn-secondary"
+                disabled={importModal.applying}
+                onClick={() => setImportModal(null)}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                className="admin-btn-primary"
+                disabled={
+                  importModal.applying ||
+                  !PRESET_CATEGORIES.some(
+                    (c) =>
+                      importModal.selected[c.key] &&
+                      importModal.analysis[c.key]?.present
+                  )
+                }
+                onClick={handleApplyPresetImport}
+              >
+                <IconUpload size={15} />
+                <span>
+                  {importModal.applying ? "Mengimpor…" : "Terapkan Impor"}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 /**
- * Komponen pembantu untuk live canvas preview frame di dalam Admin
+ * Live canvas preview frame di dalam Admin Console
  */
 function LayoutCanvasPreview({ layout }) {
   const canvasRef = useRef(null);
@@ -1031,30 +3305,30 @@ function LayoutCanvasPreview({ layout }) {
     canvas.height = layout.canvasHeight || 1800;
     const ctx = canvas.getContext("2d");
 
-    // Latar belakang kanvas
-    ctx.fillStyle = "#F6F1E7";
+    // Kertas cetak putih bersih di atas stage gelap
+    ctx.fillStyle = "#F7F8FA";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Gambar slot foto
     (layout.slots || []).forEach((slot, i) => {
-      ctx.fillStyle = "rgba(62, 124, 107, 0.15)";
+      ctx.fillStyle = "rgba(19, 21, 31, 0.08)";
       ctx.fillRect(slot.x, slot.y, slot.width, slot.height);
 
-      ctx.strokeStyle = "#3E7C6B";
+      ctx.strokeStyle = "#334155";
       ctx.lineWidth = Math.max(3, Math.round(canvas.width * 0.005));
       ctx.setLineDash([10, 6]);
       ctx.strokeRect(slot.x, slot.y, slot.width, slot.height);
+      ctx.setLineDash([]);
 
-      ctx.fillStyle = "#1E1A16";
+      ctx.fillStyle = "#11131B";
       const fontSize = Math.max(22, Math.round(canvas.width * 0.04));
-      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.font = `700 ${fontSize}px sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const label = slot.label || `Foto ${i + 1}`;
       ctx.fillText(label, slot.x + slot.width / 2, slot.y + slot.height / 2);
     });
 
-    // Gambar overlay jika ada
     if (layout.frameOverlayUrl) {
       const img = new Image();
       img.onload = () => {
@@ -1065,571 +3339,20 @@ function LayoutCanvasPreview({ layout }) {
   }, [layout]);
 
   return (
-    <div style={styles.canvasContainer}>
+    <div className="admin-canvas-stage">
       <canvas
         ref={canvasRef}
+        className="admin-canvas-el"
         style={{
-          ...styles.previewCanvas,
           aspectRatio: `${layout.canvasWidth || 1200} / ${
             layout.canvasHeight || 1800
           }`,
         }}
       />
+      <div className="admin-canvas-meta">
+        {layout.canvasWidth || 1200} × {layout.canvasHeight || 1800} px ·{" "}
+        {layout.slots?.length || 0} slot
+      </div>
     </div>
   );
 }
-
-const styles = {
-  wrap: {
-    position: "fixed",
-    inset: 0,
-    zIndex: 9998,
-    background: "#FFFDF8",
-    fontFamily: "'Courier New', ui-monospace, monospace",
-    color: "#1E1A16",
-    display: "flex",
-    flexDirection: "column",
-    overflow: "hidden",
-  },
-  topbar: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "12px 20px",
-    borderBottom: "2px solid #1E1A16",
-    background: "#F6F1E7",
-  },
-  topbarLeft: {
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-  },
-  logoIcon: {
-    fontSize: 20,
-  },
-  title: {
-    fontFamily: "Georgia, serif",
-    fontSize: 18,
-    margin: 0,
-  },
-  closeBtn: {
-    background: "transparent",
-    border: "2px solid #1E1A16",
-    borderRadius: 8,
-    padding: "6px 14px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  tabsRow: {
-    display: "flex",
-    borderBottom: "1.5px solid #1E1A16",
-    background: "#EDE7D9",
-    overflowX: "auto",
-  },
-  tabBtn: {
-    padding: "10px 18px",
-    borderTop: "none",
-    borderLeft: "none",
-    borderBottom: "3px solid transparent",
-    borderRight: "1px solid #D9D2C2",
-    background: "transparent",
-    fontFamily: "inherit",
-    fontSize: 12,
-    fontWeight: "bold",
-    cursor: "pointer",
-    whiteSpace: "nowrap",
-  },
-  tabBtnActive: {
-    background: "#FFFDF8",
-    borderBottom: "3px solid #D8482E",
-  },
-  saveToast: {
-    position: "fixed",
-    top: 60,
-    right: 20,
-    background: "#3E7C6B",
-    color: "#fff",
-    padding: "8px 16px",
-    borderRadius: 20,
-    fontSize: 12,
-    zIndex: 10001,
-    fontWeight: "bold",
-    boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
-  },
-  content: {
-    flex: 1,
-    overflowY: "auto",
-    padding: "16px 20px 40px",
-    maxWidth: 960,
-    margin: "0 auto",
-    width: "100%",
-    boxSizing: "border-box",
-  },
-  layoutManagerWrap: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 16,
-  },
-  frameSelectorBar: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 10,
-    flexWrap: "wrap",
-    paddingBottom: 10,
-    borderBottom: "1px dashed #D9D2C2",
-  },
-  frameChips: {
-    display: "flex",
-    gap: 8,
-    flexWrap: "wrap",
-  },
-  frameChip: {
-    background: "#fff",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 20,
-    padding: "6px 14px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    cursor: "pointer",
-  },
-  frameChipActive: {
-    background: "#D8482E",
-    color: "#fff",
-    borderColor: "#D8482E",
-    fontWeight: "bold",
-  },
-  addFrameBtn: {
-    background: "#3E7C6B",
-    color: "#fff",
-    border: "none",
-    borderRadius: 20,
-    padding: "6px 14px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  layoutEditorGrid: {
-    display: "grid",
-    gridTemplateColumns: "1fr 1.3fr",
-    gap: 20,
-  },
-  previewColumn: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 12,
-  },
-  settingsColumn: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 16,
-  },
-  subHeading: {
-    fontFamily: "Georgia, serif",
-    fontSize: 15,
-    margin: "0 0 8px",
-  },
-  canvasContainer: {
-    background: "#EDE7D9",
-    border: "2px solid #1E1A16",
-    borderRadius: 10,
-    padding: 12,
-    display: "flex",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  previewCanvas: {
-    width: "100%",
-    maxWidth: 240,
-    height: "auto",
-    display: "block",
-    boxShadow: "0 4px 10px rgba(0,0,0,0.15)",
-  },
-  frameUploadBox: {
-    background: "#fff",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 10,
-    padding: 12,
-  },
-  boxTitle: {
-    fontSize: 12,
-    margin: "0 0 4px",
-  },
-  hintText: {
-    fontSize: 10,
-    color: "#8A8073",
-    lineHeight: 1.4,
-    margin: "0 0 8px",
-  },
-  uploadBtnLabel: {
-    display: "block",
-    textAlign: "center",
-    background: "#F6F1E7",
-    border: "1.5px dashed #1E1A16",
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 11,
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  frameOverlayPreview: {
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    gap: 8,
-  },
-  overlayThumb: {
-    maxWidth: 120,
-    maxHeight: 140,
-    border: "1px solid #1E1A16",
-    borderRadius: 4,
-    background: "#eee",
-  },
-  deleteOverlayBtn: {
-    background: "transparent",
-    color: "#D8482E",
-    border: "1px dashed #D8482E",
-    borderRadius: 6,
-    padding: "4px 8px",
-    fontSize: 10,
-    cursor: "pointer",
-  },
-  sectionCard: {
-    background: "#fff",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 10,
-    padding: 14,
-  },
-  cardHeaderRow: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 10,
-  },
-  smallAddBtn: {
-    background: "#3E7C6B",
-    color: "#fff",
-    border: "none",
-    borderRadius: 6,
-    padding: "6px 10px",
-    fontFamily: "inherit",
-    fontSize: 10,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  fieldRow: {
-    marginBottom: 10,
-  },
-  label: {
-    display: "block",
-    fontSize: 9,
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    color: "#8A8073",
-    marginBottom: 3,
-    fontWeight: "bold",
-  },
-  input: {
-    width: "100%",
-    fontFamily: "inherit",
-    fontSize: 12,
-    padding: 8,
-    border: "1.5px solid #1E1A16",
-    borderRadius: 6,
-    boxSizing: "border-box",
-  },
-  presetButtons: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  presetBtn: {
-    background: "#F6F1E7",
-    border: "1px solid #1E1A16",
-    borderRadius: 4,
-    padding: "4px 8px",
-    fontSize: 10,
-    fontFamily: "inherit",
-    cursor: "pointer",
-  },
-  inlineInputs: {
-    display: "flex",
-    gap: 8,
-  },
-  slotsList: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-    marginBottom: 12,
-  },
-  slotCard: {
-    border: "1px solid #D9D2C2",
-    borderRadius: 8,
-    padding: 8,
-    background: "#FFFDF8",
-  },
-  slotCardHeader: {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    marginBottom: 6,
-  },
-  slotOrderBadge: {
-    background: "#3E7C6B",
-    color: "#fff",
-    borderRadius: 4,
-    padding: "2px 6px",
-    fontSize: 9,
-    fontWeight: "bold",
-    whiteSpace: "nowrap",
-  },
-  slotLabelInput: {
-    flex: 1,
-    fontFamily: "inherit",
-    fontSize: 11,
-    fontWeight: "bold",
-    padding: 4,
-    border: "1px solid #D9D2C2",
-    borderRadius: 4,
-  },
-  layerOrderBtns: {
-    display: "flex",
-    gap: 2,
-  },
-  orderArrowBtn: {
-    background: "#EDE7D9",
-    border: "1px solid #1E1A16",
-    borderRadius: 4,
-    width: 24,
-    height: 24,
-    cursor: "pointer",
-    fontSize: 10,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  slotDeleteBtn: {
-    background: "transparent",
-    border: "none",
-    color: "#D8482E",
-    cursor: "pointer",
-    fontSize: 13,
-    fontWeight: "bold",
-    padding: "0 4px",
-  },
-  slotCoordinatesRow: {
-    display: "flex",
-    gap: 8,
-  },
-  coordField: {
-    flex: 1,
-    display: "flex",
-    alignItems: "center",
-    gap: 4,
-  },
-  coordLabel: {
-    fontSize: 9,
-    color: "#8A8073",
-    fontWeight: "bold",
-  },
-  coordInput: {
-    width: "100%",
-    fontFamily: "inherit",
-    fontSize: 10,
-    padding: 4,
-    border: "1px solid #D9D2C2",
-    borderRadius: 4,
-  },
-  deleteLayoutBtn: {
-    background: "transparent",
-    border: "1.5px dashed #D8482E",
-    color: "#D8482E",
-    borderRadius: 8,
-    padding: 8,
-    fontFamily: "inherit",
-    fontSize: 10,
-    cursor: "pointer",
-    width: "100%",
-  },
-  // Storage Tab
-  storageTabWrap: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 16,
-  },
-  sectionHeaderRow: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  sectionTitle: {
-    fontFamily: "Georgia, serif",
-    fontSize: 16,
-    margin: 0,
-  },
-  refreshBtn: {
-    background: "transparent",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 8,
-    padding: "6px 12px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    cursor: "pointer",
-    fontWeight: "bold",
-  },
-  storageCardsGrid: {
-    display: "grid",
-    gridTemplateColumns: "1fr",
-    gap: 12,
-  },
-  storageCard: {
-    background: "#fff",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 10,
-    padding: 16,
-  },
-  storageCardHeader: {
-    display: "flex",
-    alignItems: "center",
-    gap: 8,
-    marginBottom: 10,
-  },
-  storageIcon: {
-    fontSize: 18,
-  },
-  storageCardTitle: {
-    fontFamily: "Georgia, serif",
-    fontSize: 14,
-    margin: 0,
-  },
-  statusSuccessBox: {
-    background: "#EAF3EF",
-    border: "1px solid #3E7C6B",
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 12,
-  },
-  statusWarningBox: {
-    background: "#FFF3EE",
-    border: "1px solid #D8482E",
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 12,
-  },
-  statusMutedBox: {
-    background: "#F6F1E7",
-    border: "1px dashed #A89F91",
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 12,
-  },
-  storageDetail: {
-    margin: "6px 0 0",
-    fontSize: 11,
-    color: "#6D6457",
-  },
-  // Backgrounds Tab
-  bgTabWrap: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 14,
-  },
-  addBtn: {
-    background: "#D8482E",
-    color: "#fff",
-    border: "none",
-    borderRadius: 8,
-    padding: "6px 12px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  resetOutlineBtn: {
-    background: "transparent",
-    border: "1.5px solid #1E1A16",
-    color: "#1E1A16",
-    borderRadius: 8,
-    padding: "6px 12px",
-    fontFamily: "inherit",
-    fontSize: 11,
-    fontWeight: "bold",
-    cursor: "pointer",
-  },
-  bgGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))",
-    gap: 12,
-  },
-  bgCard: {
-    background: "#fff",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 10,
-    padding: 12,
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-  },
-  bgSwatchPreview: {
-    width: "100%",
-    height: 60,
-    borderRadius: 6,
-    border: "1px solid #1E1A16",
-  },
-  colorInput: {
-    width: "100%",
-    height: 36,
-    border: "1.5px solid #1E1A16",
-    borderRadius: 6,
-    cursor: "pointer",
-  },
-  deleteBtn: {
-    background: "transparent",
-    border: "1px dashed #D8482E",
-    color: "#D8482E",
-    borderRadius: 6,
-    padding: 6,
-    fontFamily: "inherit",
-    fontSize: 10,
-    cursor: "pointer",
-    marginTop: 4,
-  },
-  muted: {
-    fontSize: 12,
-    color: "#8A8073",
-  },
-  stickerGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))",
-    gap: 12,
-  },
-  stickerCard: {
-    background: "#fff",
-    border: "1.5px solid #1E1A16",
-    borderRadius: 10,
-    padding: 12,
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-  },
-  stickerThumbBox: {
-    width: "100%",
-    height: 100,
-    borderRadius: 6,
-    border: "1px solid #DDD6C8",
-    background:
-      "repeating-conic-gradient(#EDE7D9 0% 25%, #FFFDF8 0% 50%) 50% / 16px 16px",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 8,
-  },
-  stickerThumbImg: {
-    maxWidth: "100%",
-    maxHeight: "100%",
-    objectFit: "contain",
-  },
-};

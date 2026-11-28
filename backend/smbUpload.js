@@ -85,9 +85,9 @@ export function resolveFullPath(baseFolder, relativePath) {
  * ├── SESI DDMMYY HHMMSS - Original 1.jpg
  * └── SESI DDMMYY HHMMSS - Original 2.jpg
  */
-async function saveToLocalDisk(buffer, remoteFilePath) {
+export async function saveToLocalDisk(buffer, remoteFilePath) {
   const startMs = Date.now();
-  const dataDir = process.env.DATA_DIR || path.join(process.cwd(), "data");
+  const dataDir = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), "data"));
   let cleanRel = (remoteFilePath || "").replace(/^\/+/, "");
 
   // Jika remoteFilePath diawali dengan "PHOTOBOX/", hilangkan prefix PHOTOBOX/
@@ -97,7 +97,11 @@ async function saveToLocalDisk(buffer, remoteFilePath) {
     cleanRel = cleanRel.substring("PHOTOBOX/".length);
   }
 
-  const targetPath = path.join(path.resolve(dataDir), cleanRel);
+  const targetPath = path.resolve(dataDir, cleanRel);
+  if (!targetPath.startsWith(dataDir + path.sep)) {
+    throw new Error("Path penyimpanan tidak valid");
+  }
+
   await fs.mkdir(path.dirname(targetPath), { recursive: true });
   await fs.writeFile(targetPath, buffer);
   logInfo("VolumeStorage", "Saved photo to local volume", {
@@ -203,7 +207,13 @@ export async function createNextcloudShareLink(targetPath) {
  * Upload ke Nextcloud via WebDAV API (HTTP/HTTPS)
  * Otomatis membuat seluruh hierarki folder parent via MKCOL bertingkat
  */
-export async function uploadToNextcloud(buffer, remoteFilePath, createShare = false, shareTargetPath = null) {
+export async function uploadToNextcloud(
+  buffer,
+  remoteFilePath,
+  createShare = false,
+  shareTargetPath = null,
+  contentType = "image/jpeg"
+) {
   const nextcloudUrl = process.env.NEXTCLOUD_URL;
   const username = process.env.NEXTCLOUD_USERNAME;
   const password = process.env.NEXTCLOUD_APP_PASSWORD;
@@ -224,6 +234,7 @@ export async function uploadToNextcloud(buffer, remoteFilePath, createShare = fa
     fullPath,
     sizeKB: Math.round(buffer.length / 1024),
     createShare,
+    contentType,
   });
 
   // Buat hierarki folder secara bertingkat (MKCOL) jika belum dicache
@@ -261,7 +272,7 @@ export async function uploadToNextcloud(buffer, remoteFilePath, createShare = fa
     method: "PUT",
     headers: {
       Authorization: authHeader,
-      "Content-Type": "image/jpeg",
+      "Content-Type": contentType || "image/jpeg",
     },
     body: buffer,
   });
@@ -380,3 +391,230 @@ export async function uploadPhoto(buffer, remoteFilePath, createShare = false, s
 
 // Alias untuk kompatibilitas ke belakang
 export const uploadToSmb = uploadPhoto;
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Ping server Nextcloud (endpoint status.php + WebDAV auth PROPFIND)
+ * Mengukur latensi jaringan (ms), versi server, dan status autentikasi WebDAV.
+ */
+export async function pingNextcloud() {
+  const nextcloudUrl = (process.env.NEXTCLOUD_URL || "").trim();
+  const username = (process.env.NEXTCLOUD_USERNAME || "").trim();
+  const password = (process.env.NEXTCLOUD_APP_PASSWORD || "").trim();
+  const checkedAt = new Date().toISOString();
+
+  if (!nextcloudUrl) {
+    return {
+      configured: false,
+      reachable: false,
+      authenticated: false,
+      latencyMs: null,
+      webdavLatencyMs: null,
+      httpStatus: null,
+      webdavStatus: null,
+      nextcloudVersion: null,
+      maintenance: false,
+      checkedAt,
+      detail: "NEXTCLOUD_URL belum dikonfigurasi di environment server.",
+    };
+  }
+
+  const baseUrl = nextcloudUrl.replace(/\/+$/, "");
+  const statusUrl = `${baseUrl}/status.php`;
+
+  let reachable = false;
+  let httpStatus = null;
+  let latencyMs = null;
+  let nextcloudVersion = null;
+  let maintenance = false;
+  let pingError = null;
+
+  const pingStart = Date.now();
+  try {
+    const statusRes = await fetchWithTimeout(statusUrl, { method: "GET" }, 8000);
+    latencyMs = Date.now() - pingStart;
+    httpStatus = statusRes.status;
+    reachable = statusRes.status < 500;
+    const statusJson = await statusRes.json().catch(() => null);
+    if (statusJson && typeof statusJson === "object") {
+      nextcloudVersion = statusJson.versionstring || statusJson.version || null;
+      maintenance = Boolean(statusJson.maintenance);
+    }
+  } catch (err) {
+    latencyMs = Date.now() - pingStart;
+    pingError = err?.name === "AbortError" ? "Timeout (>8 detik)" : err?.message || "Gagal menjangkau server";
+  }
+
+  let authenticated = false;
+  let webdavStatus = null;
+  let webdavLatencyMs = null;
+  let webdavError = null;
+
+  const hasCredentials = Boolean(username && password);
+  if (hasCredentials) {
+    const authHeader = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
+    const davUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/`;
+    const davStart = Date.now();
+    try {
+      const davRes = await fetchWithTimeout(
+        davUrl,
+        {
+          method: "PROPFIND",
+          headers: { Authorization: authHeader, Depth: "0" },
+        },
+        8000
+      );
+      webdavLatencyMs = Date.now() - davStart;
+      webdavStatus = davRes.status;
+      authenticated = davRes.ok || davRes.status === 207;
+      if (davRes.status < 500) reachable = true;
+      if (!authenticated) {
+        webdavError = `WebDAV HTTP ${davRes.status} ${davRes.statusText || ""}`.trim();
+      }
+    } catch (err) {
+      webdavLatencyMs = Date.now() - davStart;
+      webdavError = err?.name === "AbortError" ? "WebDAV timeout (>8 detik)" : err?.message || "WebDAV gagal";
+    }
+  } else {
+    webdavError = "NEXTCLOUD_USERNAME atau NEXTCLOUD_APP_PASSWORD belum diisi.";
+  }
+
+  const detail = authenticated
+    ? `Nextcloud merespons (${latencyMs} ms) & WebDAV terautentikasi (${webdavLatencyMs} ms).`
+    : reachable
+    ? `Server merespons (${latencyMs} ms), namun WebDAV belum terautentikasi: ${webdavError || "cek kredensial"}`
+    : `Tidak dapat menjangkau server Nextcloud: ${pingError || webdavError || "koneksi gagal"}`;
+
+  logInfo("Nextcloud", "Ping completed", {
+    reachable,
+    authenticated,
+    latencyMs,
+    webdavLatencyMs,
+    httpStatus,
+    webdavStatus,
+    nextcloudVersion,
+  });
+
+  return {
+    configured: true,
+    hasCredentials,
+    url: baseUrl,
+    reachable,
+    authenticated,
+    latencyMs,
+    webdavLatencyMs,
+    httpStatus,
+    webdavStatus,
+    nextcloudVersion,
+    maintenance,
+    checkedAt,
+    detail,
+  };
+}
+
+const MIME_TO_EXT = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+/**
+ * Uji unggah gambar ke Penyimpanan Lokal, Nextcloud, atau keduanya sekaligus.
+ * Menyimpan file uji ke subfolder terpisah "_test/" agar tidak tercampur sesi tamu.
+ */
+export async function testStorageUpload({
+  buffer,
+  mimeType = "image/png",
+  target = "both",
+}) {
+  const safeMime = MIME_TO_EXT[mimeType] ? mimeType : "image/png";
+  const ext = MIME_TO_EXT[safeMime] || "png";
+  const sessionInfo = getSessionPaths(new Date());
+  const fileName = `TEST_${sessionInfo.ddmmyy}_${sessionInfo.hhmmss}.${ext}`;
+  const remoteTestPath = `PHOTOBOX/_test/${fileName}`;
+  const sizeKB = Math.max(1, Math.round(buffer.length / 1024));
+  const testedAt = new Date().toISOString();
+
+  const shouldTestLocal = target === "both" || target === "local";
+  const shouldTestNextcloud = target === "both" || target === "nextcloud";
+
+  const localResult = { attempted: shouldTestLocal, ok: false };
+  if (shouldTestLocal) {
+    const startMs = Date.now();
+    try {
+      const savedPath = await saveToLocalDisk(buffer, remoteTestPath);
+      localResult.ok = true;
+      localResult.path = savedPath;
+      localResult.durationMs = Date.now() - startMs;
+    } catch (err) {
+      localResult.ok = false;
+      localResult.error = err?.message || "Gagal menulis ke penyimpanan lokal";
+      localResult.durationMs = Date.now() - startMs;
+    }
+  }
+
+  const nextcloudResult = {
+    attempted: shouldTestNextcloud,
+    configured: Boolean(
+      process.env.NEXTCLOUD_URL &&
+        process.env.NEXTCLOUD_USERNAME &&
+        process.env.NEXTCLOUD_APP_PASSWORD
+    ),
+    ok: false,
+  };
+
+  if (shouldTestNextcloud) {
+    const startMs = Date.now();
+    if (!nextcloudResult.configured) {
+      nextcloudResult.error = "Nextcloud belum dikonfigurasi (NEXTCLOUD_URL/USERNAME/APP_PASSWORD).";
+      nextcloudResult.durationMs = 0;
+    } else {
+      try {
+        const ncRes = await uploadToNextcloud(
+          buffer,
+          remoteTestPath,
+          true,
+          remoteTestPath,
+          safeMime
+        );
+        nextcloudResult.ok = Boolean(ncRes?.success);
+        nextcloudResult.fullPath = ncRes?.fullPath || remoteTestPath;
+        nextcloudResult.shareUrl = ncRes?.shareUrl || null;
+        nextcloudResult.durationMs = Date.now() - startMs;
+      } catch (err) {
+        nextcloudResult.ok = false;
+        nextcloudResult.error = err?.message || "Gagal mengunggah ke Nextcloud WebDAV";
+        nextcloudResult.durationMs = Date.now() - startMs;
+      }
+    }
+  }
+
+  logInfo("StorageTest", "Storage test upload completed", {
+    target,
+    fileName,
+    sizeKB,
+    localOk: localResult.ok,
+    nextcloudOk: nextcloudResult.ok,
+  });
+
+  return {
+    testedAt,
+    target,
+    fileName,
+    sizeKB,
+    mimeType: safeMime,
+    local: localResult,
+    nextcloud: nextcloudResult,
+  };
+}

@@ -42,6 +42,33 @@ export default function App() {
   const [sessionName, setSessionName] = useState(null); // misal "SESI 230426 193326"
 
   const [adminToken, setAdminToken] = useState(null); // null = admin panel tertutup
+  const [boothSettings, setBoothSettings] = useState({
+    boothName: "Photobox",
+    logoUrl: null,
+  });
+
+  const loadBoothSettings = async () => {
+    try {
+      const res = await fetch("/api/settings", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && typeof data === "object") {
+        setBoothSettings({
+          boothName:
+            typeof data.boothName === "string" && data.boothName.trim()
+              ? data.boothName.trim()
+              : "Photobox",
+          logoUrl: typeof data.logoUrl === "string" && data.logoUrl ? data.logoUrl : null,
+        });
+      }
+    } catch (err) {
+      log.warn("Failed to load booth settings", { error: err?.message });
+    }
+  };
+
+  useEffect(() => {
+    loadBoothSettings();
+  }, []);
 
   const navigateTo = (nextScreen, detail) => {
     log.info(`Screen transition: ${screen} -> ${nextScreen}`, detail);
@@ -95,7 +122,12 @@ export default function App() {
   const renderScreen = () => {
     switch (screen) {
       case "idle":
-        return <IdleScreen onStart={() => navigateTo("layout")} />;
+        return (
+          <IdleScreen
+            settings={boothSettings}
+            onStart={() => navigateTo("layout")}
+          />
+        );
 
       case "layout":
         return (
@@ -115,11 +147,14 @@ export default function App() {
       case "background":
         return (
           <BackgroundPicker
+            layout={selectedLayout}
             onSelect={(bg) => {
               setSelectedBackground(bg);
               navigateTo("session", {
                 backgroundId: bg?.id,
                 backgroundName: bg?.name,
+                hasImage: Boolean(bg?.imageUrl),
+                fitMode: bg?.fitMode || "cover",
               });
             }}
             onBack={() => navigateTo("layout")}
@@ -239,9 +274,15 @@ export default function App() {
         >
           <AdminPanel
             token={adminToken}
+            onSettingsChange={(nextSettings) => {
+              if (nextSettings && typeof nextSettings === "object") {
+                setBoothSettings(nextSettings);
+              }
+            }}
             onClose={() => {
               log.info("Admin panel closed");
               setAdminToken(null);
+              loadBoothSettings();
             }}
           />
         </React.Suspense>

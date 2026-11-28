@@ -13,6 +13,12 @@ const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 const LAYOUTS_FILE = path.join(DATA_DIR, "layouts.json");
 const BACKGROUNDS_FILE = path.join(DATA_DIR, "backgrounds.json");
 const STICKERS_FILE = path.join(DATA_DIR, "stickers.json");
+const SETTINGS_FILE = path.join(DATA_DIR, "settings.json");
+
+const DEFAULT_SETTINGS = {
+  boothName: "Photobox",
+  logoUrl: null,
+};
 
 const DEFAULT_LAYOUTS = [
   {
@@ -305,6 +311,69 @@ export async function saveStickers(stickers) {
   return stickers;
 }
 
+export function sanitizeSettings(raw) {
+  const input = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+
+  let boothName =
+    typeof input.boothName === "string" ? input.boothName.trim() : "";
+  if (!boothName) {
+    boothName = DEFAULT_SETTINGS.boothName;
+  }
+  if (boothName.length > 80) {
+    boothName = boothName.slice(0, 80);
+  }
+
+  let logoUrl = null;
+  if (typeof input.logoUrl === "string") {
+    const trimmed = input.logoUrl.trim();
+    if (trimmed && trimmed.length <= 6 * 1024 * 1024) {
+      const isValidDataImage =
+        /^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);(?:base64|utf8),/i.test(
+          trimmed
+        );
+      let isValidHttpUrl = false;
+      if (!isValidDataImage) {
+        try {
+          const parsed = new URL(trimmed);
+          isValidHttpUrl =
+            parsed.protocol === "https:" || parsed.protocol === "http:";
+        } catch {}
+      }
+      if (isValidDataImage || isValidHttpUrl) {
+        logoUrl = trimmed;
+      }
+    }
+  }
+
+  return { boothName, logoUrl };
+}
+
+export async function getSettings() {
+  const fileName = path.basename(SETTINGS_FILE);
+  try {
+    const content = await fs.readFile(SETTINGS_FILE, "utf-8");
+    const trimmed = content?.trim();
+    if (!trimmed) {
+      await writeJson(SETTINGS_FILE, DEFAULT_SETTINGS).catch(() => {});
+      return { ...DEFAULT_SETTINGS };
+    }
+    const parsed = JSON.parse(trimmed);
+    return sanitizeSettings(parsed);
+  } catch (err) {
+    logWarn("DataStore", `Using defaults for ${fileName}`, {
+      reason: err.code || err.message,
+    });
+    await writeJson(SETTINGS_FILE, DEFAULT_SETTINGS).catch(() => {});
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export async function saveSettings(settings) {
+  const sanitized = sanitizeSettings(settings);
+  await writeJson(SETTINGS_FILE, sanitized);
+  return sanitized;
+}
+
 export async function resetDefaults(type = "all") {
   logInfo("DataStore", "Restoring default templates", { type });
   if (type === "all" || type === "layouts") {
@@ -316,9 +385,13 @@ export async function resetDefaults(type = "all") {
   if (type === "all" || type === "stickers") {
     await writeJson(STICKERS_FILE, DEFAULT_STICKERS);
   }
+  if (type === "all" || type === "settings") {
+    await writeJson(SETTINGS_FILE, DEFAULT_SETTINGS);
+  }
   return {
     layouts: DEFAULT_LAYOUTS,
     backgrounds: DEFAULT_BACKGROUNDS,
     stickers: DEFAULT_STICKERS,
+    settings: { ...DEFAULT_SETTINGS },
   };
 }
