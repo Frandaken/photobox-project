@@ -95,6 +95,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   const [settings, setSettings] = useState({
     boothName: "Photobox",
     logoUrl: null,
+    mode: "normal",
   });
   const [savingSettings, setSavingSettings] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
@@ -361,6 +362,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
           fetchJsonSafe("/api/settings").catch(() => ({
             boothName: "Photobox",
             logoUrl: null,
+            mode: "normal",
           })),
         ]);
 
@@ -377,6 +379,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
           typeof settingsData?.logoUrl === "string" && settingsData.logoUrl
             ? settingsData.logoUrl
             : null,
+        mode: settingsData?.mode === "kiosk" ? "kiosk" : "normal",
       };
 
       log.info("Loaded admin catalog", {
@@ -385,6 +388,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         stickers: safeStickers.length,
         boothName: safeSettings.boothName,
         hasLogo: Boolean(safeSettings.logoUrl),
+        mode: safeSettings.mode,
       });
 
       setLayouts(safeLayouts);
@@ -560,6 +564,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         typeof next?.logoUrl === "string" && next.logoUrl.trim()
           ? next.logoUrl.trim()
           : null,
+      mode: next?.mode === "kiosk" ? "kiosk" : "normal",
     };
     setSettings(payload);
     setSavingSettings(true);
@@ -638,6 +643,17 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
   const handleRemoveLogo = () => {
     saveSettings({ ...settings, logoUrl: null }, "Logo photobox dihapus");
+  };
+
+  const handleToggleMode = (nextMode) => {
+    const normalized = nextMode === "kiosk" ? "kiosk" : "normal";
+    if (settings.mode === normalized) return;
+    saveSettings(
+      { ...settings, mode: normalized },
+      normalized === "kiosk"
+        ? "Mode Kiosk diaktifkan"
+        : "Mode Normal diaktifkan"
+    );
   };
 
   const requestResetDefaults = (type = "all") => {
@@ -1297,10 +1313,45 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
               </span>
               <span>Settings</span>
             </span>
+            <span className="admin-nav-meta">
+              {settings.mode === "kiosk" ? "Kiosk" : "Normal"}
+            </span>
           </button>
         </nav>
 
         <div className="admin-sidebar-footer">
+          <div className="admin-sidebar-mode">
+            <p className="admin-footer-title">Mode Operasi</p>
+            <div
+              className="admin-mode-segmented"
+              role="group"
+              aria-label="Mode tampilan photobox"
+            >
+              <button
+                type="button"
+                className={`admin-mode-btn ${
+                  settings.mode !== "kiosk" ? "is-active" : ""
+                }`}
+                aria-pressed={settings.mode !== "kiosk"}
+                disabled={savingSettings}
+                onClick={() => handleToggleMode("normal")}
+              >
+                Normal
+              </button>
+              <button
+                type="button"
+                className={`admin-mode-btn ${
+                  settings.mode === "kiosk" ? "is-active" : ""
+                }`}
+                aria-pressed={settings.mode === "kiosk"}
+                disabled={savingSettings}
+                onClick={() => handleToggleMode("kiosk")}
+              >
+                Kiosk
+              </button>
+            </div>
+          </div>
+
           <p className="admin-footer-title">Preset JSON lengkap</p>
           <div className="admin-footer-actions">
             <button
@@ -2919,8 +2970,56 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                     </div>
 
                     <div className="admin-settings-grid">
-                      {/* Kolom Kiri: Form Identitas */}
+                      {/* Kolom Kiri: Mode Operasi + Form Identitas */}
                       <div className="admin-panel">
+                        <div className="admin-panel-head">
+                          <div>
+                            <h2 className="admin-panel-title">Mode Operasi</h2>
+                            <p className="admin-panel-desc">
+                              Pilih antara mode Normal (penuh) atau Kiosk untuk
+                              perangkat bilik publik.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="admin-field">
+                          <div
+                            className="admin-mode-segmented is-lg"
+                            role="group"
+                            aria-label="Pilih mode Normal atau Kiosk"
+                          >
+                            <button
+                              type="button"
+                              className={`admin-mode-btn ${
+                                settings.mode !== "kiosk" ? "is-active" : ""
+                              }`}
+                              aria-pressed={settings.mode !== "kiosk"}
+                              disabled={savingSettings}
+                              onClick={() => handleToggleMode("normal")}
+                            >
+                              Normal
+                            </button>
+                            <button
+                              type="button"
+                              className={`admin-mode-btn ${
+                                settings.mode === "kiosk" ? "is-active" : ""
+                              }`}
+                              aria-pressed={settings.mode === "kiosk"}
+                              disabled={savingSettings}
+                              onClick={() => handleToggleMode("kiosk")}
+                            >
+                              Kiosk
+                            </button>
+                          </div>
+                          <span className="admin-panel-desc">
+                            {settings.mode === "kiosk"
+                              ? "Mode Kiosk aktif: unggah file dari perangkat, tombol unduh lokal, salin tautan, dan buka tab baru disembunyikan. Tamu hanya memindai QR atau cetak."
+                              : "Mode Normal aktif: seluruh fitur standar tersedia termasuk unggah foto perangkat, unduh lokal, salin tautan, dan buka tab baru."}
+                          </span>
+                        </div>
+
+                        <hr className="admin-divider" />
+
                         <div className="admin-panel-head">
                           <div>
                             <h2 className="admin-panel-title">

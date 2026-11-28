@@ -308,6 +308,7 @@ async function startServer() {
     logInfo("Admin", "Saved booth settings", {
       boothName: saved.boothName,
       hasLogo: Boolean(saved.logoUrl),
+      mode: saved.mode,
     });
     res.json({ saved: true, settings: saved });
   });

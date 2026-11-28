@@ -10,6 +10,7 @@ export default function Done({
   finalDataUrl,
   shareUrl,
   sessionName,
+  kioskMode = false,
   onPrint,
   onFinish,
 }) {
@@ -81,18 +82,20 @@ export default function Done({
                   />
                 </div>
               )}
-              <button
-                type="button"
-                className="booth-btn-secondary"
-                style={{
-                  ...styles.copyBtn,
-                  ...(copied ? styles.copyBtnDone : {}),
-                }}
-                onClick={handleCopy}
-              >
-                {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-                <span>{copied ? "Tautan tersalin" : "Salin tautan"}</span>
-              </button>
+              {!kioskMode && (
+                <button
+                  type="button"
+                  className="booth-btn-secondary"
+                  style={{
+                    ...styles.copyBtn,
+                    ...(copied ? styles.copyBtnDone : {}),
+                  }}
+                  onClick={handleCopy}
+                >
+                  {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+                  <span>{copied ? "Tautan tersalin" : "Salin tautan"}</span>
+                </button>
+              )}
             </div>
           )}
 

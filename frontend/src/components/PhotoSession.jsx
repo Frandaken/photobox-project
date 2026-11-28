@@ -37,6 +37,7 @@ function playBeep(freq = 600, duration = 0.08) {
 export default function PhotoSession({
   requiredShots = 3,
   hideBackgroundStep = false,
+  kioskMode = false,
   onFinish,
   onBack,
 }) {
@@ -106,6 +107,8 @@ export default function PhotoSession({
         setError(
           isHttpInsecure
             ? `Browser memblokir kamera karena halaman dibuka lewat HTTP (${window.location.origin}). Gunakan HTTPS, localhost, atau aktifkan izin origin di Chrome.`
+            : kioskMode
+            ? "Browser ini belum mendukung akses kamera langsung. Silakan periksa sambungan kamera."
             : "Browser ini belum mendukung akses kamera langsung. Kamu tetap bisa unggah foto dari perangkat."
         );
         return;
@@ -231,7 +234,7 @@ export default function PhotoSession({
         }
       }
     },
-    [stopCurrentStream]
+    [stopCurrentStream, kioskMode]
   );
 
   useEffect(() => {
@@ -387,26 +390,30 @@ export default function PhotoSession({
         onBack={onBack}
         hideBackgroundStep={hideBackgroundStep}
         rightSlot={
-          <button
-            type="button"
-            className="booth-btn-secondary"
-            style={styles.topUploadBtn}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <IconUpload size={16} />
-            <span>Unggah</span>
-          </button>
+          kioskMode ? null : (
+            <button
+              type="button"
+              className="booth-btn-secondary"
+              style={styles.topUploadBtn}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <IconUpload size={16} />
+              <span>Unggah</span>
+            </button>
+          )
         }
       />
 
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        style={{ display: "none" }}
-        onChange={handleFileUpload}
-      />
+      {!kioskMode && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          style={{ display: "none" }}
+          onChange={handleFileUpload}
+        />
+      )}
 
       <main className="booth-stage">
         {/* Header & Segmented Timer Control */}
@@ -496,14 +503,16 @@ export default function PhotoSession({
                     >
                       Coba nyalakan kamera
                     </button>
-                    <button
-                      type="button"
-                      className="booth-btn-secondary"
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <IconUpload size={16} />
-                      <span>Unggah dari perangkat</span>
-                    </button>
+                    {!kioskMode && (
+                      <button
+                        type="button"
+                        className="booth-btn-secondary"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <IconUpload size={16} />
+                        <span>Unggah dari perangkat</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="booth-btn-secondary"
@@ -606,16 +615,20 @@ export default function PhotoSession({
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  className="booth-btn-secondary"
-                  style={styles.sideControlBtn}
-                  onClick={() => fileInputRef.current?.click()}
-                  aria-label="Unggah foto dari perangkat"
-                  title="Unggah foto"
-                >
-                  <IconUpload size={20} />
-                </button>
+                {kioskMode ? (
+                  <div style={styles.sideControlSpacer} aria-hidden="true" />
+                ) : (
+                  <button
+                    type="button"
+                    className="booth-btn-secondary"
+                    style={styles.sideControlBtn}
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label="Unggah foto dari perangkat"
+                    title="Unggah foto"
+                  >
+                    <IconUpload size={20} />
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -631,8 +644,9 @@ export default function PhotoSession({
 
             {photos.length === 0 ? (
               <div style={styles.emptyReel}>
-                Belum ada foto. Tekan tombol kuning untuk mulai jepret atau
-                unggah foto dari perangkatmu.
+                {kioskMode
+                  ? "Belum ada foto. Tekan tombol kuning untuk mulai jepret."
+                  : "Belum ada foto. Tekan tombol kuning untuk mulai jepret atau unggah foto dari perangkatmu."}
               </div>
             ) : (
               <div style={styles.thumbGrid}>
@@ -827,6 +841,11 @@ const styles = {
     minHeight: 50,
     padding: 0,
     borderRadius: "50%",
+  },
+  sideControlSpacer: {
+    width: 50,
+    height: 50,
+    flexShrink: 0,
   },
   shutterOuter: {
     width: 78,

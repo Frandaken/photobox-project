@@ -22,6 +22,7 @@ export default function SelectBest({
   requiredShots = 1,
   layout,
   background,
+  kioskMode = false,
   onAddPhotos,
   onConfirm,
   onBack,
@@ -463,7 +464,7 @@ export default function SelectBest({
     Array.from(e.dataTransfer?.types || []).includes("Files");
 
   const handleExternalDragOver = (e) => {
-    if (!isFileDragEvent(e)) return;
+    if (kioskMode || !isFileDragEvent(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
     if (!isExternalFileDrag) setIsExternalFileDrag(true);
@@ -477,6 +478,7 @@ export default function SelectBest({
   };
 
   const handleExternalDragLeave = (e) => {
+    if (kioskMode) return;
     if (!canvasStageRef.current?.contains(e.relatedTarget)) {
       setIsExternalFileDrag(false);
       setExternalHoverSlot(null);
@@ -484,7 +486,7 @@ export default function SelectBest({
   };
 
   const handleExternalDrop = async (e) => {
-    if (!isFileDragEvent(e)) return;
+    if (kioskMode || !isFileDragEvent(e)) return;
     e.preventDefault();
     setIsExternalFileDrag(false);
     setExternalHoverSlot(null);

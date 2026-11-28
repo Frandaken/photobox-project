@@ -24,6 +24,7 @@ export default function DigitalCopy({
   chosenPhotos,
   stickers,
   allOriginalPhotos,
+  kioskMode = false,
   onDone,
   onBack,
 }) {
@@ -182,7 +183,9 @@ export default function DigitalCopy({
             Hasil fotomu siap!
           </h1>
           <p className="booth-subcopy">
-            Simpan ke ponsel, unduh langsung, atau lanjut cetak fisik.
+            {kioskMode
+              ? "Pindai kode QR untuk simpan ke ponsel atau lanjut cetak fisik."
+              : "Simpan ke ponsel, unduh langsung, atau lanjut cetak fisik."}
           </p>
         </div>
 
@@ -231,36 +234,47 @@ export default function DigitalCopy({
                 )}
 
                 <div style={styles.linkRow}>
-                  <input
-                    type="text"
-                    readOnly
-                    value={shareUrl}
-                    style={styles.linkInput}
-                    onClick={(e) => e.target.select()}
-                    aria-label="Tautan salinan digital"
-                  />
-                  <button
-                    type="button"
-                    className="booth-btn-secondary"
-                    style={{
-                      ...styles.linkActionBtn,
-                      ...(copied ? styles.copiedBtn : {}),
-                    }}
-                    onClick={handleCopyLink}
-                  >
-                    {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
-                    <span>{copied ? "Tautan tersalin" : "Salin tautan"}</span>
-                  </button>
-                  <a
-                    href={shareUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="booth-btn-secondary"
-                    style={styles.linkIconBtn}
-                    aria-label="Buka tautan di tab baru"
-                  >
-                    <IconExternal size={16} />
-                  </a>
+                  {kioskMode ? (
+                    <div
+                      style={styles.kioskUrlBox}
+                      aria-label="Tautan salinan digital"
+                    >
+                      {shareUrl}
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        readOnly
+                        value={shareUrl}
+                        style={styles.linkInput}
+                        onClick={(e) => e.target.select()}
+                        aria-label="Tautan salinan digital"
+                      />
+                      <button
+                        type="button"
+                        className="booth-btn-secondary"
+                        style={{
+                          ...styles.linkActionBtn,
+                          ...(copied ? styles.copiedBtn : {}),
+                        }}
+                        onClick={handleCopyLink}
+                      >
+                        {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+                        <span>{copied ? "Tautan tersalin" : "Salin tautan"}</span>
+                      </button>
+                      <a
+                        href={shareUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="booth-btn-secondary"
+                        style={styles.linkIconBtn}
+                        aria-label="Buka tautan di tab baru"
+                      >
+                        <IconExternal size={16} />
+                      </a>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -272,66 +286,76 @@ export default function DigitalCopy({
                     <IconCheck size={16} />
                   </span>
                   <span style={styles.statusOkText}>
-                    {storageResult?.nextcloud
+                    {kioskMode
+                      ? "Tersimpan, Pindai kode QR untuk menyimpan di perangkatmu"
+                      : storageResult?.nextcloud
                       ? "Tersimpan di Nextcloud dan arsip lokal."
                       : "Tersimpan di arsip lokal server."}
                   </span>
                 </div>
 
-                <div style={styles.downloadRow}>
-                  <button
-                    type="button"
-                    className="booth-btn-secondary"
-                    style={{ flex: 1 }}
-                    onClick={handleDownloadFinal}
-                  >
-                    <IconDownload size={16} />
-                    <span>Unduh foto</span>
-                  </button>
-                  {allOriginalPhotos?.length > 0 && (
+                {!kioskMode && (
+                  <div style={styles.downloadRow}>
                     <button
                       type="button"
                       className="booth-btn-secondary"
                       style={{ flex: 1 }}
-                      onClick={handleDownloadOriginals}
+                      onClick={handleDownloadFinal}
                     >
                       <IconDownload size={16} />
-                      <span>Unduh {allOriginalPhotos.length} foto asli</span>
+                      <span>Unduh foto</span>
                     </button>
-                  )}
-                </div>
+                    {allOriginalPhotos?.length > 0 && (
+                      <button
+                        type="button"
+                        className="booth-btn-secondary"
+                        style={{ flex: 1 }}
+                        onClick={handleDownloadOriginals}
+                      >
+                        <IconDownload size={16} />
+                        <span>Unduh {allOriginalPhotos.length} foto asli</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
             {status === "failed" && (
               <div style={styles.failedPanel}>
                 <p style={styles.failedText}>
-                  Koneksi ke server penyimpanan gagal
-                  {errorMsg ? ` (${errorMsg})` : ""}. Unduh langsung ke perangkat
-                  supaya fotomu tetap aman:
+                  {kioskMode
+                    ? `Koneksi ke server penyimpanan gagal${
+                        errorMsg ? ` (${errorMsg})` : ""
+                      }. Silakan hubungi petugas atau lanjut cetak fisik.`
+                    : `Koneksi ke server penyimpanan gagal${
+                        errorMsg ? ` (${errorMsg})` : ""
+                      }. Unduh langsung ke perangkat supaya fotomu tetap aman:`}
                 </p>
-                <div style={styles.downloadRow}>
-                  <button
-                    type="button"
-                    className="booth-btn-secondary"
-                    style={{ flex: 1 }}
-                    onClick={handleDownloadFinal}
-                  >
-                    <IconDownload size={16} />
-                    <span>Unduh foto</span>
-                  </button>
-                  {allOriginalPhotos?.length > 0 && (
+                {!kioskMode && (
+                  <div style={styles.downloadRow}>
                     <button
                       type="button"
                       className="booth-btn-secondary"
                       style={{ flex: 1 }}
-                      onClick={handleDownloadOriginals}
+                      onClick={handleDownloadFinal}
                     >
                       <IconDownload size={16} />
-                      <span>Unduh {allOriginalPhotos.length} foto asli</span>
+                      <span>Unduh foto</span>
                     </button>
-                  )}
-                </div>
+                    {allOriginalPhotos?.length > 0 && (
+                      <button
+                        type="button"
+                        className="booth-btn-secondary"
+                        style={{ flex: 1 }}
+                        onClick={handleDownloadOriginals}
+                      >
+                        <IconDownload size={16} />
+                        <span>Unduh {allOriginalPhotos.length} foto asli</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -455,6 +479,23 @@ const styles = {
     color: "var(--booth-muted)",
     fontSize: 13,
     outline: "none",
+  },
+  kioskUrlBox: {
+    flex: "1 1 100%",
+    width: "100%",
+    minHeight: 42,
+    padding: "10px 12px",
+    borderRadius: 10,
+    border: "1px solid var(--booth-border-strong)",
+    background: "var(--booth-canvas)",
+    color: "var(--booth-muted)",
+    fontSize: 13,
+    lineHeight: 1.4,
+    textAlign: "center",
+    wordBreak: "break-all",
+    pointerEvents: "none",
+    userSelect: "none",
+    cursor: "default",
   },
   linkActionBtn: {
     minHeight: 42,

@@ -315,6 +315,7 @@ app.put("/api/admin/settings", requireAdminAuth, async (req, res) => {
   logInfo("Admin", "Saved booth settings", {
     boothName: saved.boothName,
     hasLogo: Boolean(saved.logoUrl),
+    mode: saved.mode,
   });
   res.json({ saved: true, settings: saved });
 });

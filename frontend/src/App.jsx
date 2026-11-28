@@ -45,6 +45,7 @@ export default function App() {
   const [boothSettings, setBoothSettings] = useState({
     boothName: "Photobox",
     logoUrl: null,
+    mode: "normal",
   });
 
   const loadBoothSettings = async () => {
@@ -59,6 +60,7 @@ export default function App() {
               ? data.boothName.trim()
               : "Photobox",
           logoUrl: typeof data.logoUrl === "string" && data.logoUrl ? data.logoUrl : null,
+          mode: data.mode === "kiosk" ? "kiosk" : "normal",
         });
       }
     } catch (err) {
@@ -118,6 +120,8 @@ export default function App() {
     log.info("Triggering browser print dialog", { sessionName });
     window.print();
   };
+
+  const isKioskMode = boothSettings.mode === "kiosk";
 
   const renderScreen = () => {
     switch (screen) {
@@ -183,6 +187,7 @@ export default function App() {
           <PhotoSession
             requiredShots={selectedLayout?.requiredShots ?? 1}
             hideBackgroundStep={skipBg}
+            kioskMode={isKioskMode}
             onFinish={(photos) => {
               setRawPhotos(photos);
               navigateTo("selectBest", { capturedCount: photos.length });
@@ -199,6 +204,7 @@ export default function App() {
             requiredShots={selectedLayout?.requiredShots ?? 1}
             layout={selectedLayout}
             background={selectedBackground}
+            kioskMode={isKioskMode}
             onAddPhotos={(newPhotos) => {
               log.debug("Appended external photos to session", {
                 added: newPhotos.length,
@@ -236,6 +242,7 @@ export default function App() {
             chosenPhotos={chosenPhotos}
             stickers={placedStickers}
             allOriginalPhotos={rawPhotos}
+            kioskMode={isKioskMode}
             onDone={(dataUrl, nextcloudShareUrl, name) => {
               setFinalDataUrl(dataUrl);
               if (nextcloudShareUrl) setShareUrl(nextcloudShareUrl);
@@ -255,6 +262,7 @@ export default function App() {
             finalDataUrl={finalDataUrl}
             shareUrl={shareUrl}
             sessionName={sessionName}
+            kioskMode={isKioskMode}
             onPrint={handlePrint}
             onFinish={() => resetSession("completed")}
           />

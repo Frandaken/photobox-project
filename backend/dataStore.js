@@ -18,6 +18,7 @@ const SETTINGS_FILE = path.join(DATA_DIR, "settings.json");
 const DEFAULT_SETTINGS = {
   boothName: "Photobox",
   logoUrl: null,
+  mode: "normal",
 };
 
 const DEFAULT_LAYOUTS = [
@@ -345,7 +346,9 @@ export function sanitizeSettings(raw) {
     }
   }
 
-  return { boothName, logoUrl };
+  const mode = input.mode === "kiosk" ? "kiosk" : "normal";
+
+  return { boothName, logoUrl, mode };
 }
 
 export async function getSettings() {
