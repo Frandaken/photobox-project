@@ -21,6 +21,12 @@ import {
 } from "./dataStore.js";
 import { verifyPin, requireAdminAuth } from "./adminAuth.js";
 import {
+  isValidVisitorId,
+  recordVisitorHeartbeat,
+  recordVisitorLeave,
+  getVisitorStats,
+} from "./visitorStats.js";
+import {
   httpLoggerMiddleware,
   logVerbose,
   logInfo,
@@ -189,6 +195,28 @@ app.get("/api/settings", async (_req, res) => {
   }
 });
 
+app.post("/api/visitors/heartbeat", async (req, res) => {
+  const visitorId = req.body?.visitorId;
+  if (!isValidVisitorId(visitorId)) {
+    return res.status(400).json({ error: "visitorId tidak valid" });
+  }
+  try {
+    await recordVisitorHeartbeat(visitorId);
+    res.json({ ok: true });
+  } catch (err) {
+    logWarn("VisitorStats", "Heartbeat error", { error: err?.message });
+    res.status(500).json({ error: "Gagal mencatat kunjungan" });
+  }
+});
+
+app.post("/api/visitors/leave", (req, res) => {
+  const visitorId = req.body?.visitorId;
+  if (isValidVisitorId(visitorId)) {
+    recordVisitorLeave(visitorId);
+  }
+  res.status(204).end();
+});
+
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
 // ============================================================
@@ -214,6 +242,16 @@ app.get("/api/admin/status", requireAdminAuth, async (_req, res) => {
     },
     nextcloud: nextcloudResult,
   });
+});
+
+app.get("/api/admin/visitor-stats", requireAdminAuth, async (_req, res) => {
+  try {
+    const stats = await getVisitorStats();
+    res.json(stats);
+  } catch (err) {
+    logError("Admin", "Failed loading visitor stats", { error: err?.message });
+    res.status(500).json({ error: "Gagal memuat statistik pengunjung" });
+  }
 });
 
 app.post("/api/admin/storage/ping", requireAdminAuth, async (_req, res) => {

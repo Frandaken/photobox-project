@@ -9,6 +9,7 @@ import {
   mergeCategoryItems,
 } from "../utils/presetIO.js";
 import { createLogger } from "../utils/logger.js";
+import { getStoredBoothMode, setStoredBoothMode } from "../utils/boothMode.js";
 import {
   IconSliders,
   IconLayout,
@@ -92,13 +93,15 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   const [layouts, setLayouts] = useState([]);
   const [backgrounds, setBackgrounds] = useState([]);
   const [stickers, setStickers] = useState([]);
-  const [settings, setSettings] = useState({
+  const [settings, setSettings] = useState(() => ({
     boothName: "Photobox",
     logoUrl: null,
-    mode: "normal",
+    mode: getStoredBoothMode(),
     maxPhotos: 15,
-  });
+  }));
   const [savingSettings, setSavingSettings] = useState(false);
+  const [visitorStats, setVisitorStats] = useState(null);
+  const [visitorStatsLoading, setVisitorStatsLoading] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
@@ -389,7 +392,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
           typeof settingsData?.logoUrl === "string" && settingsData.logoUrl
             ? settingsData.logoUrl
             : null,
-        mode: settingsData?.mode === "kiosk" ? "kiosk" : "normal",
+        mode: getStoredBoothMode(),
         maxPhotos: safeMaxPhotos,
       };
 
@@ -420,11 +423,44 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     }
   };
 
+  const loadVisitorStats = async (silent = false) => {
+    if (!silent) setVisitorStatsLoading(true);
+    try {
+      const data = await fetchJsonSafe(
+        "/api/admin/visitor-stats",
+        { headers: authHeaders },
+        0
+      );
+      if (data && typeof data === "object") {
+        setVisitorStats(data);
+      }
+    } catch (err) {
+      log.warn("Gagal memuat statistik pengunjung", {
+        error: err?.message || String(err),
+      });
+    } finally {
+      if (!silent) setVisitorStatsLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadStatus();
     loadAll();
+    loadVisitorStats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== "settings") return;
+    loadVisitorStats(true);
+    const intervalId = setInterval(() => {
+      if (!document.hidden) {
+        loadVisitorStats(true);
+      }
+    }, 15000);
+    return () => clearInterval(intervalId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
 
   const saveLayouts = async (next, successMsg = "Perubahan layout tersimpan") => {
     layoutsRef.current = next;
@@ -598,7 +634,8 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json().catch(() => null);
-      const saved = data?.settings || payload;
+      const localMode = getStoredBoothMode();
+      const saved = { ...(data?.settings || payload), mode: localMode };
       setSettings(saved);
       onSettingsChange?.(saved);
       flashSaved(successMsg, "ok");
@@ -668,13 +705,16 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   };
 
   const handleToggleMode = (nextMode) => {
-    const normalized = nextMode === "kiosk" ? "kiosk" : "normal";
+    const normalized = setStoredBoothMode(nextMode);
     if (settings.mode === normalized) return;
-    saveSettings(
-      { ...settings, mode: normalized },
+    const updated = { ...settings, mode: normalized };
+    setSettings(updated);
+    onSettingsChange?.(updated);
+    flashSaved(
       normalized === "kiosk"
-        ? "Mode Kiosk diaktifkan"
-        : "Mode Normal diaktifkan"
+        ? "Mode Kiosk diaktifkan di perangkat ini"
+        : "Mode Normal diaktifkan di perangkat ini",
+      "ok"
     );
   };
 
@@ -712,8 +752,10 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         setStickers(data.stickers);
       }
       if (data.settings && (resetConfirm.type === "all" || resetConfirm.type === "settings")) {
-        setSettings(data.settings);
-        onSettingsChange?.(data.settings);
+        const defaultMode = setStoredBoothMode("normal");
+        const nextSettings = { ...data.settings, mode: defaultMode };
+        setSettings(nextSettings);
+        onSettingsChange?.(nextSettings);
       }
       setResetConfirm(null);
       flashSaved("Pengaturan bawaan berhasil dipulihkan", "ok");
@@ -2988,6 +3030,106 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                           <IconRotateCcw size={15} />
                           <span>Pulihkan</span>
                         </button>
+                      </div>
+                    </div>
+
+                    {/* Statistik Pengunjung (Online, Hari ini, Bulan ini) */}
+                    <div
+                      className="admin-panel"
+                      style={{ marginBottom: 20 }}
+                    >
+                      <div className="admin-panel-head">
+                        <div>
+                          <h2 className="admin-panel-title">
+                            Statistik pengunjung
+                          </h2>
+                          <p className="admin-panel-desc">
+                            Jumlah perangkat yang sedang aktif serta total
+                            pengunjung unik harian (WIB).
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="admin-btn-ghost"
+                          disabled={visitorStatsLoading}
+                          onClick={() => loadVisitorStats(false)}
+                        >
+                          <IconRefresh size={15} />
+                          <span>
+                            {visitorStatsLoading ? "Memuat…" : "Perbarui"}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="admin-visitor-stats-grid">
+                        <div className="admin-visitor-stat-card">
+                          <div className="admin-visitor-stat-label">
+                            <span
+                              className="admin-visitor-dot"
+                              aria-hidden="true"
+                            />
+                            <span>Online sekarang</span>
+                          </div>
+                          <div className="admin-visitor-stat-value tabular-nums">
+                            {visitorStats
+                              ? Number(visitorStats.online || 0).toLocaleString(
+                                  "id-ID"
+                                )
+                              : "—"}
+                          </div>
+                          <div className="admin-visitor-stat-sub">
+                            Aktif dalam 60 detik terakhir
+                          </div>
+                        </div>
+
+                        <div className="admin-visitor-stat-card">
+                          <div className="admin-visitor-stat-label">
+                            <span>Pengunjung hari ini</span>
+                          </div>
+                          <div className="admin-visitor-stat-value tabular-nums">
+                            {visitorStats
+                              ? Number(visitorStats.today || 0).toLocaleString(
+                                  "id-ID"
+                                )
+                              : "—"}
+                          </div>
+                          <div className="admin-visitor-stat-sub">
+                            {visitorStats?.todayDate
+                              ? new Intl.DateTimeFormat("id-ID", {
+                                  day: "numeric",
+                                  month: "short",
+                                  year: "numeric",
+                                }).format(
+                                  new Date(`${visitorStats.todayDate}T00:00:00+07:00`)
+                                )
+                              : "Hari ini (WIB)"}
+                          </div>
+                        </div>
+
+                        <div className="admin-visitor-stat-card">
+                          <div className="admin-visitor-stat-label">
+                            <span>Pengunjung bulan ini</span>
+                          </div>
+                          <div className="admin-visitor-stat-value tabular-nums">
+                            {visitorStats
+                              ? Number(
+                                  visitorStats.thisMonth || 0
+                                ).toLocaleString("id-ID")
+                              : "—"}
+                          </div>
+                          <div className="admin-visitor-stat-sub">
+                            {visitorStats?.currentMonth
+                              ? new Intl.DateTimeFormat("id-ID", {
+                                  month: "long",
+                                  year: "numeric",
+                                }).format(
+                                  new Date(
+                                    `${visitorStats.currentMonth}-01T00:00:00+07:00`
+                                  )
+                                )
+                              : "Bulan berjalan"}
+                          </div>
+                        </div>
                       </div>
                     </div>
 

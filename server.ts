@@ -21,6 +21,12 @@ import {
 } from "./backend/dataStore.js";
 import { verifyPin, requireAdminAuth } from "./backend/adminAuth.js";
 import {
+  isValidVisitorId,
+  recordVisitorHeartbeat,
+  recordVisitorLeave,
+  getVisitorStats,
+} from "./backend/visitorStats.js";
+import {
   httpLoggerMiddleware,
   logVerbose,
   logInfo,
@@ -181,6 +187,28 @@ async function startServer() {
     }
   });
 
+  app.post("/api/visitors/heartbeat", async (req, res) => {
+    const visitorId = req.body?.visitorId;
+    if (!isValidVisitorId(visitorId)) {
+      return res.status(400).json({ error: "visitorId tidak valid" });
+    }
+    try {
+      await recordVisitorHeartbeat(visitorId);
+      res.json({ ok: true });
+    } catch (err: any) {
+      logWarn("VisitorStats", "Heartbeat error", { error: err?.message });
+      res.status(500).json({ error: "Gagal mencatat kunjungan" });
+    }
+  });
+
+  app.post("/api/visitors/leave", (req, res) => {
+    const visitorId = req.body?.visitorId;
+    if (isValidVisitorId(visitorId)) {
+      recordVisitorLeave(visitorId);
+    }
+    res.status(204).end();
+  });
+
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
   // ============================================================
@@ -206,6 +234,16 @@ async function startServer() {
       },
       nextcloud: nextcloudResult,
     });
+  });
+
+  app.get("/api/admin/visitor-stats", requireAdminAuth, async (_req, res) => {
+    try {
+      const stats = await getVisitorStats();
+      res.json(stats);
+    } catch (err: any) {
+      logError("Admin", "Failed loading visitor stats", { error: err?.message });
+      res.status(500).json({ error: "Gagal memuat statistik pengunjung" });
+    }
   });
 
   app.post("/api/admin/storage/ping", requireAdminAuth, async (_req, res) => {
@@ -356,6 +394,14 @@ async function startServer() {
                 .replace(
                   "ws.send(JSON.stringify(data));",
                   "ws?.send(JSON.stringify(data));"
+                )
+                .replace(
+                  'throw new Error("send was called before connect");',
+                  "return;"
+                )
+                .replace(
+                  'throw new Error("invoke was called before connect");',
+                  "return;"
                 );
             }
           },

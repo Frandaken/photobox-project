@@ -2427,6 +2427,61 @@ input:focus-visible,
   line-height: 1.4;
 }
 
+/* Settings Tab & Visitor Stats */
+.admin-visitor-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 640px) {
+  .admin-visitor-stats-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
+
+.admin-visitor-stat-card {
+  background: var(--booth-canvas);
+  border: 1px solid #2D344C;
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-visitor-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--booth-muted);
+}
+
+.admin-visitor-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--booth-mint);
+  flex-shrink: 0;
+}
+
+.admin-visitor-stat-value {
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  color: var(--booth-paper);
+}
+
+.admin-visitor-stat-sub {
+  font-size: 12px;
+  color: #8E97B0;
+}
+
 /* Settings Tab & Idle Brand Preview */
 .admin-settings-grid {
   display: grid;

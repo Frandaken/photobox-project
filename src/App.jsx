@@ -4,6 +4,12 @@ import AdminLockButton from "./components/AdminLockButton.jsx";
 import OfflineIndicator from "./components/OfflineIndicator.jsx";
 import { BoothResetContext } from "./components/BoothTopbar.jsx";
 import { createLogger } from "./utils/logger.js";
+import {
+  BOOTH_MODE_STORAGE_KEY,
+  getStoredBoothMode,
+  normalizeBoothMode,
+} from "./utils/boothMode.js";
+import { startVisitorHeartbeat } from "./utils/visitorTracker.js";
 
 const log = createLogger("App");
 const IDLE_TIMEOUT_SECONDS = 150;
@@ -55,12 +61,12 @@ export default function App() {
   const [sessionName, setSessionName] = useState(null); // misal "SESI 230426 193326"
 
   const [adminToken, setAdminToken] = useState(null); // null = admin panel tertutup
-  const [boothSettings, setBoothSettings] = useState({
+  const [boothSettings, setBoothSettings] = useState(() => ({
     boothName: "Photobox",
     logoUrl: null,
-    mode: "normal",
+    mode: getStoredBoothMode(),
     maxPhotos: 15,
-  });
+  }));
 
   const loadBoothSettings = async () => {
     try {
@@ -82,7 +88,7 @@ export default function App() {
               ? data.boothName.trim()
               : "Photobox",
           logoUrl: typeof data.logoUrl === "string" && data.logoUrl ? data.logoUrl : null,
-          mode: data.mode === "kiosk" ? "kiosk" : "normal",
+          mode: getStoredBoothMode(),
           maxPhotos,
         });
       }
@@ -93,7 +99,23 @@ export default function App() {
 
   useEffect(() => {
     loadBoothSettings();
+    const stopHeartbeat = startVisitorHeartbeat();
+    const handleStorage = (e) => {
+      if (e.key === BOOTH_MODE_STORAGE_KEY) {
+        const nextMode = normalizeBoothMode(e.newValue);
+        setBoothSettings((prev) =>
+          prev.mode === nextMode ? prev : { ...prev, mode: nextMode }
+        );
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      stopHeartbeat();
+      window.removeEventListener("storage", handleStorage);
+    };
   }, []);
+
+  const [timedOutNotice, setTimedOutNotice] = useState(false);
 
   const navigateTo = (nextScreen, detail) => {
     log.info(`Screen transition: ${screen} -> ${nextScreen}`, detail);
@@ -102,6 +124,10 @@ export default function App() {
 
   const resetSession = (reason = "user") => {
     log.info("Resetting photobox session", { reason, fromScreen: screen });
+    if (reason === "inactivity-timeout") {
+      setTimedOutNotice(true);
+      setTimeout(() => setTimedOutNotice(false), 3000);
+    }
     setSelectedLayout(null);
     setSelectedBackground(null);
     setRawPhotos([]);
@@ -404,9 +430,38 @@ export default function App() {
             </div>
           }
         >
-          {renderScreen()}
+          <div key={screen} className="hero-reveal" style={{ display: "flex", flexDirection: "column", flex: 1, width: "100%", minHeight: "100vh" }}>
+            {renderScreen()}
+          </div>
         </React.Suspense>
       </BoothResetContext.Provider>
+
+      {timedOutNotice && (
+        <div
+          className="hero-reveal"
+          style={{
+            position: "fixed",
+            bottom: 24,
+            left: "50%",
+            transform: "translateX(-50%)",
+            background: "var(--booth-surface)",
+            color: "var(--booth-paper)",
+            border: "1px solid var(--booth-border-strong)",
+            padding: "12px 22px",
+            borderRadius: 14,
+            fontSize: 14,
+            fontWeight: 600,
+            boxShadow: "0 10px 25px rgba(0,0,0,0.45)",
+            zIndex: 9999,
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+          }}
+        >
+          <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--booth-accent)" }} />
+          <span>Waktu habis. Kembali ke awal untuk sesi baru.</span>
+        </div>
+      )}
 
       {adminToken ? (
         <React.Suspense
