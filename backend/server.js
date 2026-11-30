@@ -1,10 +1,12 @@
 import "dotenv/config";
+import crypto from "crypto";
 import express from "express";
 import path from "path";
 import {
   uploadPhoto,
   checkNextcloudConnection,
   getSessionPaths,
+  prepareNextcloudSession,
   pingNextcloud,
   testStorageUpload,
 } from "./smbUpload.js";
@@ -65,13 +67,75 @@ function dataUrlToBuffer(dataUrl) {
 // Endpoint publik (dipakai kios/user)
 // ============================================================
 
+const SESSION_TOKEN_REGEX = /^[a-f0-9]{32}$/;
+const PREPARED_SESSION_TTL_MS = 15 * 60 * 1000;
+const MAX_PREPARED_SESSIONS = 500;
+const preparedSessions = new Map();
+
+function prunePreparedSessions() {
+  const now = Date.now();
+  for (const [token, entry] of preparedSessions.entries()) {
+    if (now - entry.createdAt > PREPARED_SESSION_TTL_MS) {
+      preparedSessions.delete(token);
+    }
+  }
+  while (preparedSessions.size > MAX_PREPARED_SESSIONS) {
+    const oldestKey = preparedSessions.keys().next().value;
+    if (!oldestKey) break;
+    preparedSessions.delete(oldestKey);
+  }
+}
+
+/**
+ * POST /api/session/prepare
+ * Buat folder sesi Nextcloud & public share link sebelum komposit final
+ * (dipakai ketika layout memiliki elemen QR Code halaman Nextcloud).
+ */
+app.post("/api/session/prepare", async (req, res) => {
+  const reqId = req.reqId;
+  prunePreparedSessions();
+
+  try {
+    const settings = await getSettings().catch(() => ({ boothName: "Photobox" }));
+    const sessionInfo = getSessionPaths(new Date(), settings?.boothName);
+    const prepared = await prepareNextcloudSession(sessionInfo);
+    const sessionToken = crypto.randomBytes(16).toString("hex");
+
+    preparedSessions.set(sessionToken, {
+      sessionInfo,
+      shareUrl: prepared.shareUrl || null,
+      createdAt: Date.now(),
+    });
+
+    logInfo("Upload", "Prepared Nextcloud session before composite", {
+      reqId,
+      sessionName: sessionInfo.sessionName,
+      hasShareUrl: Boolean(prepared.shareUrl),
+    });
+
+    return res.json({
+      sessionToken,
+      sessionName: sessionInfo.sessionName,
+      shareUrl: prepared.shareUrl || null,
+    });
+  } catch (err) {
+    logWarn("Upload", "Session prepare failed", {
+      reqId,
+      error: err?.message,
+    });
+    return res.status(502).json({
+      error: "Tidak bisa menyiapkan tautan sesi Nextcloud",
+    });
+  }
+});
+
 /**
  * POST /api/upload
  * Simpan hasil akhir + foto original ke NAS (SMB / Nextcloud / Fail-safe Lokal)
  */
 app.post("/api/upload", async (req, res) => {
   const reqId = req.reqId;
-  const { finalImage, originalPhotos = [] } = req.body || {};
+  const { finalImage, originalPhotos = [], sessionToken } = req.body || {};
 
   if (!finalImage) {
     logWarn("Upload", "Rejected upload: missing finalImage", { reqId });
@@ -79,15 +143,33 @@ app.post("/api/upload", async (req, res) => {
   }
 
   const startMs = Date.now();
-  // Kategorisasikan path berdasarkan hierarki: PHOTOBOX/YYYY/MM/DDMMYY/[boothName]_DDMMYY_HHMMSS
-  const settings = await getSettings().catch(() => ({ boothName: "Photobox" }));
-  const sessionInfo = getSessionPaths(new Date(), settings?.boothName);
+  prunePreparedSessions();
+
+  let sessionInfo;
+  let preparedShareUrl = null;
+
+  if (typeof sessionToken === "string" && SESSION_TOKEN_REGEX.test(sessionToken)) {
+    const entry = preparedSessions.get(sessionToken);
+    if (entry) {
+      sessionInfo = entry.sessionInfo;
+      preparedShareUrl = entry.shareUrl;
+      preparedSessions.delete(sessionToken);
+    }
+  }
+
+  if (!sessionInfo) {
+    // Kategorisasikan path berdasarkan hierarki: PHOTOBOX/YYYY/MM/DDMMYY/[boothName]_DDMMYY_HHMMSS
+    const settings = await getSettings().catch(() => ({ boothName: "Photobox" }));
+    sessionInfo = getSessionPaths(new Date(), settings?.boothName);
+  }
+
   const finalBuf = dataUrlToBuffer(finalImage);
 
   logInfo("Upload", "Starting session upload", {
     reqId,
     sessionName: sessionInfo.sessionName,
     sessionDir: sessionInfo.sessionDir,
+    reusedPreparedSession: Boolean(preparedShareUrl),
     finalKB: Math.round(finalBuf.length / 1024),
     originalCount: originalPhotos.length,
   });
@@ -97,9 +179,10 @@ app.post("/api/upload", async (req, res) => {
     const finalUploadResult = await uploadPhoto(
       finalBuf,
       sessionInfo.finalRelativePath,
-      true,
+      !preparedShareUrl,
       sessionInfo.sessionDir // Tautan share publik Nextcloud mengarah ke folder sesi
     );
+    const resolvedShareUrl = preparedShareUrl || finalUploadResult.shareUrl || null;
 
     // Unggah foto-foto pose asli ke dalam folder sesi yang sama
     if (originalPhotos.length > 0) {
@@ -137,7 +220,7 @@ app.post("/api/upload", async (req, res) => {
       sessionName: sessionInfo.sessionName,
       local: finalUploadResult.local,
       nextcloud: finalUploadResult.nextcloud,
-      hasShareUrl: Boolean(finalUploadResult.shareUrl),
+      hasShareUrl: Boolean(resolvedShareUrl),
       durationMs: Date.now() - startMs,
     });
 
@@ -145,8 +228,8 @@ app.post("/api/upload", async (req, res) => {
       saved: true,
       sessionName: sessionInfo.sessionName,
       sessionDir: sessionInfo.sessionDir,
-      storage: finalUploadResult,
-      shareUrl: finalUploadResult.shareUrl || null,
+      storage: { ...finalUploadResult, shareUrl: resolvedShareUrl },
+      shareUrl: resolvedShareUrl,
       totalPhotos: 1 + originalPhotos.length,
     });
   } catch (err) {

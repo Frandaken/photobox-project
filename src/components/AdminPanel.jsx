@@ -11,6 +11,11 @@ import {
 import { createLogger } from "../utils/logger.js";
 import { getStoredBoothMode, setStoredBoothMode } from "../utils/boothMode.js";
 import {
+  TEXT_FONT_OPTIONS,
+  createDefaultQrElement,
+  createDefaultTextElement,
+} from "../utils/layoutElements.js";
+import {
   IconSliders,
   IconLayout,
   IconServer,
@@ -46,7 +51,7 @@ const SECTION_META = {
     breadcrumb: "Frame & Layout",
     title: "Kelola Frame & Layout",
     subtitle:
-      "Atur ukuran kertas, unggah overlay PNG transparan, dan susun koordinat slot foto.",
+      "Atur ukuran kertas, unggah overlay PNG transparan, dan susun slot foto, QR Nextcloud, serta teks kustom.",
   },
   storage: {
     navLabel: "Penyimpanan",
@@ -108,7 +113,10 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
   const [activeTab, setActiveTab] = useState("layouts");
   const [selectedLayoutId, setSelectedLayoutId] = useState(null);
-  const [selectedSlotIndex, setSelectedSlotIndex] = useState(0);
+  const [selectedFrameItem, setSelectedFrameItem] = useState({
+    kind: "slot",
+    index: 0,
+  });
   const layoutsRef = useRef([]);
   layoutsRef.current = layouts;
 
@@ -772,15 +780,27 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
   useEffect(() => {
     const slotCount = activeLayout?.slots?.length || 0;
-    if (slotCount === 0) {
-      if (selectedSlotIndex !== 0) setSelectedSlotIndex(0);
-    } else if (
-      typeof selectedSlotIndex === "number" &&
-      selectedSlotIndex >= slotCount
-    ) {
-      setSelectedSlotIndex(slotCount - 1);
+    const elCount = activeLayout?.elements?.length || 0;
+    if (!selectedFrameItem) return;
+    if (selectedFrameItem.kind === "slot") {
+      if (slotCount === 0) {
+        setSelectedFrameItem(elCount > 0 ? { kind: "element", index: 0 } : null);
+      } else if (selectedFrameItem.index >= slotCount) {
+        setSelectedFrameItem({ kind: "slot", index: slotCount - 1 });
+      }
+    } else if (selectedFrameItem.kind === "element") {
+      if (elCount === 0) {
+        setSelectedFrameItem(slotCount > 0 ? { kind: "slot", index: 0 } : null);
+      } else if (selectedFrameItem.index >= elCount) {
+        setSelectedFrameItem({ kind: "element", index: elCount - 1 });
+      }
     }
-  }, [activeLayout?.id, activeLayout?.slots?.length, selectedSlotIndex]);
+  }, [
+    activeLayout?.id,
+    activeLayout?.slots?.length,
+    activeLayout?.elements?.length,
+    selectedFrameItem,
+  ]);
 
   const addLayout = () => {
     const newId = `frame-${Date.now()}`;
@@ -798,10 +818,11 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         { label: "Foto Kedua", x: 80, y: 620, width: 1040, height: 480 },
         { label: "Foto Ketiga", x: 80, y: 1160, width: 1040, height: 480 },
       ],
+      elements: [],
     };
     const next = [...layouts, newLayout];
     setSelectedLayoutId(newId);
-    setSelectedSlotIndex(0);
+    setSelectedFrameItem({ kind: "slot", index: 0 });
     saveLayouts(next, "Frame baru dibuat");
   };
 
@@ -825,7 +846,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     }
     const next = layouts.filter((l) => l.id !== activeLayout.id);
     setSelectedLayoutId(next[0].id);
-    setSelectedSlotIndex(0);
+    setSelectedFrameItem({ kind: "slot", index: 0 });
     saveLayouts(next, "Frame dihapus");
   };
 
@@ -893,8 +914,30 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     }
   };
 
+  const handleChangeElementLive = (
+    elIndex,
+    updatedElement,
+    commitNow = false
+  ) => {
+    const currentLayouts = layoutsRef.current;
+    const currentActive =
+      currentLayouts.find((l) => l.id === selectedLayoutId) || currentLayouts[0];
+    if (!currentActive) return;
+    const nextElements = (currentActive.elements || []).map((el, i) =>
+      i === elIndex ? { ...el, ...updatedElement } : el
+    );
+    const next = currentLayouts.map((l) =>
+      l.id === currentActive.id ? { ...l, elements: nextElements } : l
+    );
+    layoutsRef.current = next;
+    setLayouts(next);
+    if (commitNow) {
+      saveLayouts(next, "Posisi elemen diperbarui");
+    }
+  };
+
   const handleCommitSlots = () => {
-    saveLayouts(layoutsRef.current, "Posisi slot tersimpan");
+    saveLayouts(layoutsRef.current, "Posisi elemen tersimpan");
   };
 
   const applyPaperPreset = (presetKey) => {
@@ -962,7 +1005,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         ? { ...l, slots: nextSlots, requiredShots: nextSlots.length }
         : l
     );
-    setSelectedSlotIndex(nextSlots.length - 1);
+    setSelectedFrameItem({ kind: "slot", index: nextSlots.length - 1 });
     saveLayouts(next, "Slot foto ditambahkan");
   };
 
@@ -974,11 +1017,11 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         ? { ...l, slots: nextSlots, requiredShots: nextSlots.length }
         : l
     );
-    setSelectedSlotIndex((prev) => {
-      if (nextSlots.length === 0) return 0;
-      if (prev === null) return null;
-      if (prev > slotIndex) return prev - 1;
-      return Math.min(prev, nextSlots.length - 1);
+    setSelectedFrameItem((prev) => {
+      if (!prev || prev.kind !== "slot") return prev;
+      if (nextSlots.length === 0) return null;
+      if (prev.index > slotIndex) return { kind: "slot", index: prev.index - 1 };
+      return { kind: "slot", index: Math.min(prev.index, nextSlots.length - 1) };
     });
     saveLayouts(next, "Slot foto dihapus");
   };
@@ -1006,14 +1049,124 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     const next = layouts.map((l) =>
       l.id === activeLayout.id ? { ...l, slots } : l
     );
-    setSelectedSlotIndex((prev) => {
-      if (prev === null) return null;
-      if (prev === fromIndex) return toIndex;
-      if (fromIndex < prev && toIndex >= prev) return prev - 1;
-      if (fromIndex > prev && toIndex <= prev) return prev + 1;
+    setSelectedFrameItem((prev) => {
+      if (!prev || prev.kind !== "slot") return prev;
+      if (prev.index === fromIndex) return { kind: "slot", index: toIndex };
+      if (fromIndex < prev.index && toIndex >= prev.index) {
+        return { kind: "slot", index: prev.index - 1 };
+      }
+      if (fromIndex > prev.index && toIndex <= prev.index) {
+        return { kind: "slot", index: prev.index + 1 };
+      }
       return prev;
     });
     saveLayouts(next, "Urutan layer diperbarui");
+  };
+
+  // --- Handlers Elemen Tambahan Layout (QR Code Nextcloud & Teks Kustom) ---
+  const addQrElement = () => {
+    if (!activeLayout) return;
+    const currentElements = Array.isArray(activeLayout.elements)
+      ? activeLayout.elements
+      : [];
+    const newEl = createDefaultQrElement(activeLayout);
+    const nextElements = [...currentElements, newEl];
+    const next = layoutsRef.current.map((l) =>
+      l.id === activeLayout.id ? { ...l, elements: nextElements } : l
+    );
+    setSelectedFrameItem({ kind: "element", index: nextElements.length - 1 });
+    saveLayouts(next, "QR Nextcloud ditambahkan");
+  };
+
+  const addTextElement = () => {
+    if (!activeLayout) return;
+    const currentElements = Array.isArray(activeLayout.elements)
+      ? activeLayout.elements
+      : [];
+    const textCount = currentElements.filter((e) => e.type === "text").length;
+    const newEl = createDefaultTextElement(activeLayout, textCount);
+    const nextElements = [...currentElements, newEl];
+    const next = layoutsRef.current.map((l) =>
+      l.id === activeLayout.id ? { ...l, elements: nextElements } : l
+    );
+    setSelectedFrameItem({ kind: "element", index: nextElements.length - 1 });
+    saveLayouts(next, "Teks kustom ditambahkan");
+  };
+
+  const updateElement = (elIndex, field, value, commitNow = false) => {
+    if (!activeLayout) return;
+    const numericFields = new Set([
+      "x",
+      "y",
+      "width",
+      "height",
+      "fontSize",
+      "padding",
+      "borderRadius",
+      "letterSpacing",
+      "lineHeight",
+    ]);
+    const parsedValue = numericFields.has(field) ? Number(value) || 0 : value;
+    const nextElements = (activeLayout.elements || []).map((el, i) =>
+      i === elIndex ? { ...el, [field]: parsedValue } : el
+    );
+    const next = layoutsRef.current.map((l) =>
+      l.id === activeLayout.id ? { ...l, elements: nextElements } : l
+    );
+    layoutsRef.current = next;
+    setLayouts(next);
+    if (commitNow) {
+      saveLayouts(next);
+    }
+  };
+
+  const removeElement = (elIndex) => {
+    if (!activeLayout) return;
+    const nextElements = (activeLayout.elements || []).filter(
+      (_, i) => i !== elIndex
+    );
+    const next = layoutsRef.current.map((l) =>
+      l.id === activeLayout.id ? { ...l, elements: nextElements } : l
+    );
+    setSelectedFrameItem((prev) => {
+      if (!prev || prev.kind !== "element") return prev;
+      if (nextElements.length === 0) {
+        return (activeLayout.slots?.length || 0) > 0
+          ? { kind: "slot", index: 0 }
+          : null;
+      }
+      if (prev.index > elIndex) {
+        return { kind: "element", index: prev.index - 1 };
+      }
+      return {
+        kind: "element",
+        index: Math.min(prev.index, nextElements.length - 1),
+      };
+    });
+    saveLayouts(next, "Elemen dihapus");
+  };
+
+  const moveElementLayer = (fromIndex, toIndex) => {
+    if (!activeLayout) return;
+    const elements = [...(activeLayout.elements || [])];
+    if (toIndex < 0 || toIndex >= elements.length) return;
+    const [moved] = elements.splice(fromIndex, 1);
+    elements.splice(toIndex, 0, moved);
+    const next = layoutsRef.current.map((l) =>
+      l.id === activeLayout.id ? { ...l, elements } : l
+    );
+    setSelectedFrameItem((prev) => {
+      if (!prev || prev.kind !== "element") return prev;
+      if (prev.index === fromIndex) return { kind: "element", index: toIndex };
+      if (fromIndex < prev.index && toIndex >= prev.index) {
+        return { kind: "element", index: prev.index - 1 };
+      }
+      if (fromIndex > prev.index && toIndex <= prev.index) {
+        return { kind: "element", index: prev.index + 1 };
+      }
+      return prev;
+    });
+    saveLayouts(next, "Urutan elemen diperbarui");
   };
 
   // --- Preset JSON Export & Import ---
@@ -1562,7 +1715,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                           }`}
                           onClick={() => {
                             setSelectedLayoutId(l.id);
-                            setSelectedSlotIndex(0);
+                            setSelectedFrameItem({ kind: "slot", index: 0 });
                           }}
                         >
                           <span>{l.name}</span>
@@ -1584,7 +1737,8 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                   Editor Visual Frame
                                 </h2>
                                 <p className="admin-panel-desc">
-                                  Geser atau tarik handle slot langsung di kanvas.
+                                  Geser atau tarik handle slot foto, QR
+                                  Nextcloud, atau teks langsung di kanvas.
                                   Otomatis menempel ke garis tengah (tahan Alt
                                   untuk bebas).
                                 </p>
@@ -1593,10 +1747,11 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
                             <InteractiveFrameEditor
                               layout={activeLayout}
-                              selectedSlotIndex={selectedSlotIndex}
-                              onSelectSlot={setSelectedSlotIndex}
+                              selectedItem={selectedFrameItem}
+                              onSelectItem={setSelectedFrameItem}
                               onChangeSlot={handleChangeSlotLive}
-                              onCommitSlots={handleCommitSlots}
+                              onChangeElement={handleChangeElementLive}
+                              onCommit={handleCommitSlots}
                             />
 
                             <hr className="admin-divider" />
@@ -1856,19 +2011,27 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
                             <div className="admin-slot-list">
                               {(activeLayout.slots || []).map((slot, i) => {
-                                const isSelected = i === selectedSlotIndex;
+                                const isSelected =
+                                  selectedFrameItem?.kind === "slot" &&
+                                  selectedFrameItem.index === i;
                                 return (
                                   <div
                                     key={i}
                                     className={`admin-layer-item ${
                                       isSelected ? "is-selected" : ""
                                     }`}
-                                    onClick={() => setSelectedSlotIndex(i)}
+                                    onClick={() =>
+                                      setSelectedFrameItem({
+                                        kind: "slot",
+                                        index: i,
+                                      })
+                                    }
                                   >
                                     <div className="admin-layer-head">
                                       <LayerMiniPreview
                                         layout={activeLayout}
                                         slot={slot}
+                                        variant="slot"
                                         isSelected={isSelected}
                                       />
                                       <div className="admin-layer-info">
@@ -1886,7 +2049,10 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                               i + 1
                                             })`}
                                             onFocus={() =>
-                                              setSelectedSlotIndex(i)
+                                              setSelectedFrameItem({
+                                                kind: "slot",
+                                                index: i,
+                                              })
                                             }
                                             onClick={(e) =>
                                               e.stopPropagation()
@@ -2035,6 +2201,741 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                 );
                               })}
                             </div>
+                          </div>
+
+                          <div className="admin-panel">
+                            <div className="admin-panel-head">
+                              <div>
+                                <h2 className="admin-panel-title">
+                                  Elemen Tambahan (
+                                  <span className="tabular-nums">
+                                    {activeLayout.elements?.length || 0}
+                                  </span>
+                                  )
+                                </h2>
+                                <p className="admin-panel-desc">
+                                  Tambahkan QR Code halaman akhir Nextcloud atau
+                                  teks reguler dengan font dan gaya kustom di
+                                  atas frame.
+                                </p>
+                              </div>
+                              <div className="admin-actions-row">
+                                <button
+                                  type="button"
+                                  className="admin-btn-secondary admin-btn-sm"
+                                  onClick={addQrElement}
+                                >
+                                  <IconPlus size={14} />
+                                  <span>QR Nextcloud</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="admin-btn-secondary admin-btn-sm"
+                                  onClick={addTextElement}
+                                >
+                                  <IconPlus size={14} />
+                                  <span>Teks</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {(!activeLayout.elements ||
+                              activeLayout.elements.length === 0) ? (
+                              <div className="admin-el-empty">
+                                Belum ada elemen tambahan. Klik{" "}
+                                <strong>+ QR Nextcloud</strong> untuk menaruh QR
+                                link galeri akhir pada hasil foto, atau{" "}
+                                <strong>+ Teks</strong> untuk judul/tanggal
+                                acara.
+                              </div>
+                            ) : (
+                              <div className="admin-slot-list">
+                                {activeLayout.elements.map((el, i) => {
+                                  const isSelected =
+                                    selectedFrameItem?.kind === "element" &&
+                                    selectedFrameItem.index === i;
+                                  const isQr = el.type === "qrcode";
+
+                                  return (
+                                    <div
+                                      key={el.id || i}
+                                      className={`admin-layer-item ${
+                                        isSelected ? "is-selected" : ""
+                                      }`}
+                                      onClick={() =>
+                                        setSelectedFrameItem({
+                                          kind: "element",
+                                          index: i,
+                                        })
+                                      }
+                                    >
+                                      <div className="admin-layer-head">
+                                        <LayerMiniPreview
+                                          layout={activeLayout}
+                                          slot={el}
+                                          variant={isQr ? "qrcode" : "text"}
+                                          isSelected={isSelected}
+                                        />
+                                        <div className="admin-layer-info">
+                                          <div className="admin-layer-name-row">
+                                            <span
+                                              className={`admin-el-kind-tag ${
+                                                isQr ? "is-qr" : "is-text"
+                                              }`}
+                                            >
+                                              {isQr ? "QR" : "Teks"}
+                                            </span>
+                                            <input
+                                              className="admin-input"
+                                              style={{ minHeight: 34 }}
+                                              value={
+                                                el.label ||
+                                                (isQr
+                                                  ? "QR Nextcloud"
+                                                  : `Teks ${i + 1}`)
+                                              }
+                                              placeholder={
+                                                isQr
+                                                  ? "Nama QR"
+                                                  : "Nama layer teks"
+                                              }
+                                              onFocus={() =>
+                                                setSelectedFrameItem({
+                                                  kind: "element",
+                                                  index: i,
+                                                })
+                                              }
+                                              onClick={(e) =>
+                                                e.stopPropagation()
+                                              }
+                                              onChange={(e) =>
+                                                updateElement(
+                                                  i,
+                                                  "label",
+                                                  e.target.value
+                                                )
+                                              }
+                                              onBlur={commitActiveLayout}
+                                            />
+                                          </div>
+                                          <span className="admin-layer-dims">
+                                            X {Math.round(el.x)} · Y{" "}
+                                            {Math.round(el.y)} ·{" "}
+                                            {Math.round(el.width)}×
+                                            {Math.round(el.height)} px
+                                          </span>
+                                        </div>
+
+                                        <div
+                                          style={{
+                                            display: "flex",
+                                            gap: 4,
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          <button
+                                            type="button"
+                                            className="admin-btn-icon"
+                                            disabled={i === 0}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              moveElementLayer(i, i - 1);
+                                            }}
+                                            title="Pindah urutan naik"
+                                            aria-label="Pindah urutan naik"
+                                          >
+                                            <IconChevronUp size={15} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="admin-btn-icon"
+                                            disabled={
+                                              i ===
+                                              activeLayout.elements.length - 1
+                                            }
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              moveElementLayer(i, i + 1);
+                                            }}
+                                            title="Pindah urutan turun"
+                                            aria-label="Pindah urutan turun"
+                                          >
+                                            <IconChevronDown size={15} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="admin-btn-icon is-danger"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              removeElement(i);
+                                            }}
+                                            title="Hapus elemen ini"
+                                            aria-label="Hapus elemen"
+                                          >
+                                            <IconTrash size={14} />
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      {isSelected && (
+                                        <div
+                                          className="admin-el-controls"
+                                          onClick={(e) => e.stopPropagation()}
+                                        >
+                                          <div className="admin-slot-coords">
+                                            <label className="admin-coord-cell">
+                                              <span className="admin-coord-key">
+                                                X
+                                              </span>
+                                              <input
+                                                type="number"
+                                                className="admin-coord-input"
+                                                value={el.x}
+                                                onChange={(e) =>
+                                                  updateElement(
+                                                    i,
+                                                    "x",
+                                                    e.target.value
+                                                  )
+                                                }
+                                                onBlur={commitActiveLayout}
+                                              />
+                                            </label>
+                                            <label className="admin-coord-cell">
+                                              <span className="admin-coord-key">
+                                                Y
+                                              </span>
+                                              <input
+                                                type="number"
+                                                className="admin-coord-input"
+                                                value={el.y}
+                                                onChange={(e) =>
+                                                  updateElement(
+                                                    i,
+                                                    "y",
+                                                    e.target.value
+                                                  )
+                                                }
+                                                onBlur={commitActiveLayout}
+                                              />
+                                            </label>
+                                            <label className="admin-coord-cell">
+                                              <span className="admin-coord-key">
+                                                W
+                                              </span>
+                                              <input
+                                                type="number"
+                                                className="admin-coord-input"
+                                                value={el.width}
+                                                onChange={(e) =>
+                                                  updateElement(
+                                                    i,
+                                                    "width",
+                                                    e.target.value
+                                                  )
+                                                }
+                                                onBlur={commitActiveLayout}
+                                              />
+                                            </label>
+                                            <label className="admin-coord-cell">
+                                              <span className="admin-coord-key">
+                                                H
+                                              </span>
+                                              <input
+                                                type="number"
+                                                className="admin-coord-input"
+                                                value={el.height}
+                                                onChange={(e) =>
+                                                  updateElement(
+                                                    i,
+                                                    "height",
+                                                    e.target.value
+                                                  )
+                                                }
+                                                onBlur={commitActiveLayout}
+                                              />
+                                            </label>
+                                          </div>
+
+                                          {isQr ? (
+                                            <div className="admin-el-style-stack">
+                                              <p className="admin-el-hint">
+                                                QR otomatis mengarah ke link
+                                                halaman akhir Nextcloud milik
+                                                masing-masing sesi tamu saat
+                                                foto dibuat &amp; dicetak.
+                                              </p>
+
+                                              <div className="admin-el-style-row">
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Warna QR
+                                                  </span>
+                                                  <div className="admin-color-chip-row">
+                                                    <input
+                                                      type="color"
+                                                      className="admin-color-swatch"
+                                                      value={
+                                                        el.fgColor || "#13151F"
+                                                      }
+                                                      onChange={(e) =>
+                                                        updateElement(
+                                                          i,
+                                                          "fgColor",
+                                                          e.target.value,
+                                                          true
+                                                        )
+                                                      }
+                                                    />
+                                                    <span className="admin-color-hex tabular-nums">
+                                                      {el.fgColor || "#13151F"}
+                                                    </span>
+                                                  </div>
+                                                </label>
+
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Warna Latar
+                                                  </span>
+                                                  <div className="admin-color-chip-row">
+                                                    <input
+                                                      type="color"
+                                                      className="admin-color-swatch"
+                                                      disabled={Boolean(
+                                                        el.transparentBg
+                                                      )}
+                                                      value={
+                                                        el.bgColor || "#FFFFFF"
+                                                      }
+                                                      onChange={(e) =>
+                                                        updateElement(
+                                                          i,
+                                                          "bgColor",
+                                                          e.target.value,
+                                                          true
+                                                        )
+                                                      }
+                                                    />
+                                                    <span className="admin-color-hex tabular-nums">
+                                                      {el.transparentBg
+                                                        ? "Transparan"
+                                                        : el.bgColor ||
+                                                          "#FFFFFF"}
+                                                    </span>
+                                                  </div>
+                                                </label>
+                                              </div>
+
+                                              <label className="admin-el-check-inline">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={Boolean(
+                                                    el.transparentBg
+                                                  )}
+                                                  onChange={(e) =>
+                                                    updateElement(
+                                                      i,
+                                                      "transparentBg",
+                                                      e.target.checked,
+                                                      true
+                                                    )
+                                                  }
+                                                />
+                                                <span>
+                                                  Latar QR transparan (tanpa
+                                                  kotak putih)
+                                                </span>
+                                              </label>
+
+                                              <div className="admin-el-style-row">
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Padding (px)
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    min={0}
+                                                    max={48}
+                                                    className="admin-input admin-input-num"
+                                                    style={{ minHeight: 34 }}
+                                                    value={el.padding ?? 8}
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "padding",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Radius Sudut (px)
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    min={0}
+                                                    max={48}
+                                                    className="admin-input admin-input-num"
+                                                    style={{ minHeight: 34 }}
+                                                    value={
+                                                      el.borderRadius ?? 10
+                                                    }
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "borderRadius",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                              </div>
+                                            </div>
+                                          ) : (
+                                            <div className="admin-el-style-stack">
+                                              <label className="admin-el-field">
+                                                <span className="admin-label">
+                                                  Isi Teks
+                                                </span>
+                                                <textarea
+                                                  rows={2}
+                                                  className="admin-input admin-textarea"
+                                                  value={el.text ?? ""}
+                                                  placeholder="Tulis teks acara, tanggal, atau caption..."
+                                                  onChange={(e) =>
+                                                    updateElement(
+                                                      i,
+                                                      "text",
+                                                      e.target.value
+                                                    )
+                                                  }
+                                                  onBlur={commitActiveLayout}
+                                                />
+                                              </label>
+
+                                              <div className="admin-el-style-row is-font-row">
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Font
+                                                  </span>
+                                                  <select
+                                                    className="admin-input"
+                                                    style={{ minHeight: 34 }}
+                                                    value={
+                                                      el.fontFamily ||
+                                                      "Plus Jakarta Sans"
+                                                    }
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "fontFamily",
+                                                        e.target.value,
+                                                        true
+                                                      )
+                                                    }
+                                                  >
+                                                    {TEXT_FONT_OPTIONS.map(
+                                                      (f) => (
+                                                        <option
+                                                          key={f.value}
+                                                          value={f.value}
+                                                        >
+                                                          {f.label}
+                                                        </option>
+                                                      )
+                                                    )}
+                                                  </select>
+                                                </label>
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Ukuran (px)
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    min={10}
+                                                    max={240}
+                                                    className="admin-input admin-input-num"
+                                                    style={{ minHeight: 34 }}
+                                                    value={el.fontSize ?? 32}
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "fontSize",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                              </div>
+
+                                              <div className="admin-el-style-row">
+                                                <div className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Gaya Huruf
+                                                  </span>
+                                                  <div className="admin-el-toggle-group">
+                                                    {[
+                                                      {
+                                                        v: "400",
+                                                        label: "Normal",
+                                                      },
+                                                      {
+                                                        v: "600",
+                                                        label: "Semi",
+                                                      },
+                                                      {
+                                                        v: "700",
+                                                        label: "Tebal",
+                                                      },
+                                                    ].map((w) => (
+                                                      <button
+                                                        key={w.v}
+                                                        type="button"
+                                                        className={`admin-el-toggle-btn ${
+                                                          String(
+                                                            el.fontWeight ||
+                                                              "700"
+                                                          ) === w.v
+                                                            ? "is-active"
+                                                            : ""
+                                                        }`}
+                                                        onClick={() =>
+                                                          updateElement(
+                                                            i,
+                                                            "fontWeight",
+                                                            w.v,
+                                                            true
+                                                          )
+                                                        }
+                                                      >
+                                                        {w.label}
+                                                      </button>
+                                                    ))}
+                                                    <button
+                                                      type="button"
+                                                      className={`admin-el-toggle-btn ${
+                                                        el.fontStyle ===
+                                                        "italic"
+                                                          ? "is-active"
+                                                          : ""
+                                                      }`}
+                                                      style={{
+                                                        fontStyle: "italic",
+                                                      }}
+                                                      onClick={() =>
+                                                        updateElement(
+                                                          i,
+                                                          "fontStyle",
+                                                          el.fontStyle ===
+                                                            "italic"
+                                                            ? "normal"
+                                                            : "italic",
+                                                          true
+                                                        )
+                                                      }
+                                                    >
+                                                      Miring
+                                                    </button>
+                                                  </div>
+                                                </div>
+
+                                                <div className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Perataan
+                                                  </span>
+                                                  <div className="admin-el-toggle-group">
+                                                    {[
+                                                      {
+                                                        v: "left",
+                                                        label: "Kiri",
+                                                      },
+                                                      {
+                                                        v: "center",
+                                                        label: "Tengah",
+                                                      },
+                                                      {
+                                                        v: "right",
+                                                        label: "Kanan",
+                                                      },
+                                                    ].map((a) => (
+                                                      <button
+                                                        key={a.v}
+                                                        type="button"
+                                                        className={`admin-el-toggle-btn ${
+                                                          (el.textAlign ||
+                                                            "center") === a.v
+                                                            ? "is-active"
+                                                            : ""
+                                                        }`}
+                                                        onClick={() =>
+                                                          updateElement(
+                                                            i,
+                                                            "textAlign",
+                                                            a.v,
+                                                            true
+                                                          )
+                                                        }
+                                                      >
+                                                        {a.label}
+                                                      </button>
+                                                    ))}
+                                                  </div>
+                                                </div>
+                                              </div>
+
+                                              <div className="admin-el-style-row">
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Warna Teks
+                                                  </span>
+                                                  <div className="admin-color-chip-row">
+                                                    <input
+                                                      type="color"
+                                                      className="admin-color-swatch"
+                                                      value={
+                                                        el.color || "#13151F"
+                                                      }
+                                                      onChange={(e) =>
+                                                        updateElement(
+                                                          i,
+                                                          "color",
+                                                          e.target.value,
+                                                          true
+                                                        )
+                                                      }
+                                                    />
+                                                    <span className="admin-color-hex tabular-nums">
+                                                      {el.color || "#13151F"}
+                                                    </span>
+                                                  </div>
+                                                </label>
+
+                                                <div className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Latar Teks (Opsional)
+                                                  </span>
+                                                  <div className="admin-color-chip-row">
+                                                    <input
+                                                      type="color"
+                                                      className="admin-color-swatch"
+                                                      value={
+                                                        el.bgColor || "#FFFFFF"
+                                                      }
+                                                      onChange={(e) =>
+                                                        updateElement(
+                                                          i,
+                                                          "bgColor",
+                                                          e.target.value,
+                                                          true
+                                                        )
+                                                      }
+                                                    />
+                                                    <span className="admin-color-hex tabular-nums">
+                                                      {el.bgColor || "Tanpa latar"}
+                                                    </span>
+                                                    {el.bgColor && (
+                                                      <button
+                                                        type="button"
+                                                        className="admin-el-clear-btn"
+                                                        onClick={() =>
+                                                          updateElement(
+                                                            i,
+                                                            "bgColor",
+                                                            "",
+                                                            true
+                                                          )
+                                                        }
+                                                        title="Hapus warna latar"
+                                                      >
+                                                        Hapus
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              </div>
+
+                                              <div className="admin-el-style-row is-three-col">
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Spasi Huruf
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    min={-4}
+                                                    max={24}
+                                                    step={0.5}
+                                                    className="admin-input admin-input-num"
+                                                    style={{ minHeight: 34 }}
+                                                    value={
+                                                      el.letterSpacing ?? 0
+                                                    }
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "letterSpacing",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Tinggi Baris
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    min={0.9}
+                                                    max={2.4}
+                                                    step={0.1}
+                                                    className="admin-input admin-input-num"
+                                                    style={{ minHeight: 34 }}
+                                                    value={el.lineHeight ?? 1.2}
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "lineHeight",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                                <label className="admin-el-field">
+                                                  <span className="admin-label">
+                                                    Radius (px)
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    min={0}
+                                                    max={48}
+                                                    className="admin-input admin-input-num"
+                                                    style={{ minHeight: 34 }}
+                                                    value={el.borderRadius ?? 0}
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "borderRadius",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </div>

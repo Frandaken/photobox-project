@@ -122,6 +122,30 @@ export default function LayoutPicker({ onSelect, onBack }) {
                         }}
                       />
                     )}
+                    {(layout.elements || []).map((el, idx) => (
+                      <div
+                        key={el.id || idx}
+                        style={{
+                          position: "absolute",
+                          left: `${(el.x / layout.canvasWidth) * 100}%`,
+                          top: `${(el.y / layout.canvasHeight) * 100}%`,
+                          width: `${(el.width / layout.canvasWidth) * 100}%`,
+                          height: `${(el.height / layout.canvasHeight) * 100}%`,
+                          background:
+                            el.type === "qrcode"
+                              ? el.transparentBg
+                                ? "rgba(255,255,255,0.6)"
+                                : el.bgColor || "#FFFFFF"
+                              : el.bgColor || "transparent",
+                          border:
+                            el.type === "qrcode"
+                              ? "1px solid rgba(19,21,31,0.45)"
+                              : "1px dashed rgba(19,21,31,0.35)",
+                          borderRadius: 2,
+                          pointerEvents: "none",
+                        }}
+                      />
+                    ))}
                   </div>
                 </div>
 

@@ -1613,6 +1613,69 @@ input:focus-visible,
   color: #11131B;
 }
 
+/* Interactive QR & Text Elements on Frame Artboard */
+.admin-artboard-element {
+  position: absolute;
+  border: 1.5px dashed rgba(96, 165, 250, 0.8);
+  cursor: grab;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.admin-artboard-element.is-qr {
+  border-color: rgba(52, 211, 153, 0.85);
+}
+
+.admin-artboard-element:hover {
+  border-color: #FFCA3A;
+}
+
+.admin-artboard-element.is-selected {
+  border: 2px solid #FFCA3A;
+  box-shadow: 0 0 0 1px rgba(17, 19, 27, 0.85);
+}
+
+.admin-artboard-element:active {
+  cursor: grabbing;
+}
+
+.admin-artboard-qr-box {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.admin-artboard-qr-inner {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.admin-artboard-text-box {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: none;
+}
+
 /* 8 Resize Handles */
 .admin-resize-handle {
   position: absolute;
@@ -1792,9 +1855,222 @@ input:focus-visible,
   border: 1px solid #CBD5E1;
 }
 
+.admin-layer-thumb-slot.is-qr {
+  background: rgba(52, 211, 153, 0.45);
+  border-color: #34D399;
+}
+
+.admin-layer-thumb-slot.is-text {
+  background: rgba(96, 165, 250, 0.45);
+  border-color: #60A5FA;
+}
+
 .admin-layer-thumb-slot.is-selected {
   background: rgba(255, 202, 58, 0.75);
   border-color: #FFCA3A;
+}
+
+/* Additional Elements (QR & Text) Panel Controls */
+.admin-el-empty {
+  padding: 14px;
+  border-radius: 9px;
+  background: #12151E;
+  border: 1px dashed #2C344D;
+  color: #9AA3BA;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.admin-el-empty strong {
+  color: #F3F5FA;
+  font-weight: 600;
+}
+
+.admin-el-kind-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.admin-el-kind-tag.is-qr {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6EE7B7;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.admin-el-kind-tag.is-text {
+  background: rgba(96, 165, 250, 0.16);
+  color: #93C5FD;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+}
+
+.admin-el-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid #252B3E;
+}
+
+.admin-el-style-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-el-hint {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(52, 211, 153, 0.08);
+  border: 1px solid rgba(52, 211, 153, 0.25);
+  color: #A7F3D0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.admin-el-style-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-el-style-row.is-font-row {
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+}
+
+.admin-el-style-row.is-three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.admin-el-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.admin-textarea {
+  min-height: 60px;
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.4;
+}
+
+.admin-el-toggle-group {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.admin-el-toggle-btn {
+  flex: 1;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid #2B3249;
+  background: #12151E;
+  color: #C2C9DC;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.admin-el-toggle-btn:hover {
+  border-color: #465072;
+  color: #F3F5FA;
+}
+
+.admin-el-toggle-btn.is-active {
+  border-color: var(--booth-accent);
+  background: rgba(255, 202, 58, 0.16);
+  color: #FFCA3A;
+}
+
+.admin-color-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: #12151E;
+  border: 1px solid #2B3249;
+}
+
+.admin-color-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #3C4563;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.admin-color-swatch:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.admin-color-hex {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: #C2C9DC;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.admin-el-clear-btn {
+  border: none;
+  background: rgba(248, 113, 113, 0.14);
+  color: #FCA5A5;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.admin-el-clear-btn:hover {
+  background: rgba(248, 113, 113, 0.24);
+}
+
+.admin-el-check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #D2D8E8;
+  cursor: pointer;
+  user-select: none;
+}
+
+.admin-el-check-inline input[type="checkbox"] {
+  accent-color: #FFCA3A;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .admin-el-style-row,
+  .admin-el-style-row.is-font-row,
+  .admin-el-style-row.is-three-col {
+    grid-template-columns: 1fr;
+  }
 }
 
 .admin-layer-info {

@@ -8,6 +8,10 @@
  * - AdminPanel (preview layout & slot saat mengedit frame)
  */
 
+import { getFontCssStack } from "./layoutElements.js";
+
+const QR_PREVIEW_SAMPLE_URL = "https://nextcloud.photobox/s/sample";
+
 /**
  * Load satu dataURL/URL jadi HTMLImageElement secara asinkron.
  */
@@ -280,17 +284,196 @@ function drawEmptySlotPlaceholder(ctx, slot, index) {
   ctx.restore();
 }
 
+function measureTextWithTracking(ctx, text, letterSpacing) {
+  if (!letterSpacing) return ctx.measureText(text).width;
+  let total = 0;
+  for (let i = 0; i < text.length; i++) {
+    total += ctx.measureText(text[i]).width;
+    if (i < text.length - 1) total += letterSpacing;
+  }
+  return total;
+}
+
+function drawTextLineWithTracking(ctx, text, x, y, align, letterSpacing) {
+  if (!letterSpacing) {
+    ctx.textAlign = align;
+    ctx.fillText(text, x, y);
+    return;
+  }
+  const totalWidth = measureTextWithTracking(ctx, text, letterSpacing);
+  let cursorX = x;
+  if (align === "center") cursorX = x - totalWidth / 2;
+  else if (align === "right") cursorX = x - totalWidth;
+
+  ctx.textAlign = "left";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    ctx.fillText(ch, cursorX, y);
+    cursorX += ctx.measureText(ch).width + letterSpacing;
+  }
+}
+
+function wrapTextLines(ctx, rawText, maxWidth, letterSpacing) {
+  const paragraphs = String(rawText || "").split(/\r?\n/);
+  const lines = [];
+  const safeMaxW = Math.max(20, maxWidth);
+
+  for (const para of paragraphs) {
+    if (!para.trim()) {
+      lines.push("");
+      continue;
+    }
+    const words = para.split(/\s+/);
+    let current = "";
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (
+        !current ||
+        measureTextWithTracking(ctx, candidate, letterSpacing) <= safeMaxW
+      ) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines;
+}
+
+function drawTextElement(ctx, el) {
+  const x = Number(el.x) || 0;
+  const y = Number(el.y) || 0;
+  const width = Math.max(40, Number(el.width) || 200);
+  const height = Math.max(24, Number(el.height) || 60);
+  const fontSize = Math.max(10, Number(el.fontSize) || 32);
+  const fontWeight = el.fontWeight || "700";
+  const fontStyle = el.fontStyle === "italic" ? "italic" : "normal";
+  const fontStack = getFontCssStack(el.fontFamily);
+  const align = ["left", "center", "right"].includes(el.textAlign)
+    ? el.textAlign
+    : "center";
+  const color = el.color || "#13151F";
+  const letterSpacing = Number(el.letterSpacing) || 0;
+  const lineHeight = Math.max(0.9, Number(el.lineHeight) || 1.2);
+  const radius = Math.max(0, Number(el.borderRadius) || 0);
+  const textContent = typeof el.text === "string" ? el.text : "";
+
+  ctx.save();
+  if (radius > 0 && ctx.roundRect) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, radius);
+    ctx.clip();
+  } else {
+    ctx.beginPath();
+    ctx.rect(x, y, width, height);
+    ctx.clip();
+  }
+
+  if (el.bgColor && el.bgColor.trim()) {
+    ctx.fillStyle = el.bgColor.trim();
+    ctx.fillRect(x, y, width, height);
+  }
+
+  if (textContent.trim()) {
+    const padX = el.bgColor ? Math.round(fontSize * 0.35) : 4;
+    ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontStack}`;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+
+    const lines = wrapTextLines(
+      ctx,
+      textContent,
+      Math.max(20, width - padX * 2),
+      letterSpacing
+    );
+    const stepY = fontSize * lineHeight;
+    const totalTextH = lines.length * stepY;
+    let startY = y + height / 2 - totalTextH / 2 + stepY / 2;
+
+    let anchorX = x + width / 2;
+    if (align === "left") anchorX = x + padX;
+    else if (align === "right") anchorX = x + width - padX;
+
+    for (const line of lines) {
+      drawTextLineWithTracking(ctx, line, anchorX, startY, align, letterSpacing);
+      startY += stepY;
+    }
+  }
+
+  ctx.restore();
+}
+
+async function drawQrCodeElement(ctx, el, options = {}) {
+  const realUrl =
+    typeof options.shareUrl === "string" && options.shareUrl.trim()
+      ? options.shareUrl.trim()
+      : null;
+  const isPreview = Boolean(options.qrPreview || options.showPlaceholders);
+  const urlToEncode = realUrl || (isPreview ? QR_PREVIEW_SAMPLE_URL : null);
+  if (!urlToEncode) return;
+
+  const x = Number(el.x) || 0;
+  const y = Number(el.y) || 0;
+  const width = Math.max(40, Number(el.width) || 140);
+  const height = Math.max(40, Number(el.height) || 140);
+  const fgColor = el.fgColor || "#13151F";
+  const bgColor = el.bgColor || "#FFFFFF";
+  const transparentBg = Boolean(el.transparentBg);
+  const padding = Math.max(0, Math.min(48, Number(el.padding) || 0));
+  const radius = Math.max(0, Math.min(48, Number(el.borderRadius) || 0));
+
+  try {
+    const qrMod = await import("qrcode");
+    const QRCode = qrMod.default || qrMod;
+
+    const innerSize = Math.max(32, Math.round(Math.min(width, height) - padding * 2));
+    const qrCanvas = document.createElement("canvas");
+    await QRCode.toCanvas(qrCanvas, urlToEncode, {
+      width: Math.max(160, innerSize * 2),
+      margin: 0,
+      errorCorrectionLevel: "M",
+      color: {
+        dark: fgColor,
+        light: transparentBg ? "#00000000" : bgColor,
+      },
+    });
+
+    ctx.save();
+    if (radius > 0 && ctx.roundRect) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, width, height, radius);
+      ctx.clip();
+    }
+
+    if (!transparentBg) {
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(x, y, width, height);
+    }
+
+    const drawX = x + (width - innerSize) / 2;
+    const drawY = y + (height - innerSize) / 2;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(qrCanvas, drawX, drawY, innerSize, innerSize);
+    ctx.restore();
+  } catch (err) {
+    console.warn("Gagal merender QR code pada frame:", err);
+  }
+}
+
 /**
  * Fungsi utama: render komposisi lengkap:
  * 1. Background (warna / gambar dasar)
  * 2. Foto-foto sesuai slot
  * 3. Frame Overlay (jika ada file frame PNG transparan di atas foto)
+ * 4. Elemen tambahan layout (QR Code Nextcloud & Teks kustom)
  *
  * @param {HTMLCanvasElement} canvas
  * @param {object} layout
  * @param {object} background
  * @param {string[]} photos - array foto dataURL
- * @param {object} options - { showPlaceholders: boolean }
+ * @param {object} options - { showPlaceholders?: boolean, qrPreview?: boolean, shareUrl?: string|null }
  */
 export async function renderComposition(
   canvas,
@@ -332,6 +515,22 @@ export async function renderComposition(
       }
     } catch (err) {
       console.warn("Gagal merender frame overlay:", err);
+    }
+  }
+
+  // 4. Lapisan Elemen Tambahan Layout (Teks & QR Code Nextcloud)
+  const elements = Array.isArray(layout.elements) ? layout.elements : [];
+  if (elements.length > 0) {
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
+    for (const el of elements) {
+      if (!el || typeof el !== "object") continue;
+      if (el.type === "text") {
+        drawTextElement(ctx, el);
+      } else if (el.type === "qrcode") {
+        await drawQrCodeElement(ctx, el, options);
+      }
     }
   }
 

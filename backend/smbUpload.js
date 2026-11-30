@@ -231,6 +231,70 @@ export async function createNextcloudShareLink(targetPath) {
 }
 
 /**
+ * Pastikan seluruh hierarki folder di Nextcloud WebDAV sudah terbuat (MKCOL bertingkat).
+ */
+async function ensureNextcloudDirectory(dirPath) {
+  const nextcloudUrl = process.env.NEXTCLOUD_URL;
+  const username = process.env.NEXTCLOUD_USERNAME;
+  const password = process.env.NEXTCLOUD_APP_PASSWORD;
+
+  if (!nextcloudUrl || !username || !password || !dirPath) {
+    return false;
+  }
+
+  const baseUrl = nextcloudUrl.replace(/\/+$/, "");
+  const authHeader = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
+  const parts = dirPath.split("/").filter(Boolean);
+  let currentPath = "";
+
+  for (const part of parts) {
+    currentPath += (currentPath ? "/" : "") + part;
+    if (!createdNextcloudDirs.has(currentPath)) {
+      const mkcolUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeWebDavPath(currentPath)}`;
+      try {
+        const mkRes = await fetch(mkcolUrl, {
+          method: "MKCOL",
+          headers: { Authorization: authHeader },
+        });
+        logVerbose("Nextcloud", "WebDAV MKCOL directory", {
+          dir: currentPath,
+          status: mkRes.status,
+        });
+        if (mkRes.ok || mkRes.status === 201 || mkRes.status === 405) {
+          createdNextcloudDirs.add(currentPath);
+        }
+      } catch (mkErr) {
+        logWarn("Nextcloud", "WebDAV MKCOL request error", {
+          dir: currentPath,
+          error: mkErr?.message,
+        });
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Buat folder sesi di Nextcloud & langsung hasilkan public share URL
+ * sebelum foto akhir dikomposit (agar QR Code pada frame berisi URL Nextcloud asli).
+ */
+export async function prepareNextcloudSession(sessionInfo) {
+  const nextcloudUrl = process.env.NEXTCLOUD_URL;
+  const username = process.env.NEXTCLOUD_USERNAME;
+  const password = process.env.NEXTCLOUD_APP_PASSWORD;
+  const baseFolder = process.env.NEXTCLOUD_UPLOAD_FOLDER || "";
+
+  if (!nextcloudUrl || !username || !password || !sessionInfo?.sessionDir) {
+    return { configured: false, shareUrl: null };
+  }
+
+  const fullSessionDir = resolveFullPath(baseFolder, sessionInfo.sessionDir);
+  await ensureNextcloudDirectory(fullSessionDir);
+  const shareUrl = await createNextcloudShareLink(fullSessionDir);
+  return { configured: true, shareUrl };
+}
+
+/**
  * Upload ke Nextcloud via WebDAV API (HTTP/HTTPS)
  * Otomatis membuat seluruh hierarki folder parent via MKCOL bertingkat
  */
@@ -266,31 +330,7 @@ export async function uploadToNextcloud(
 
   // Buat hierarki folder secara bertingkat (MKCOL) jika belum dicache
   if (parentDir) {
-    const parts = parentDir.split("/");
-    let currentPath = "";
-    for (const part of parts) {
-      currentPath += (currentPath ? "/" : "") + part;
-      if (!createdNextcloudDirs.has(currentPath)) {
-        const mkcolUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeWebDavPath(currentPath)}`;
-        try {
-          const mkRes = await fetch(mkcolUrl, {
-            method: "MKCOL",
-            headers: { Authorization: authHeader },
-          });
-          logVerbose("Nextcloud", "WebDAV MKCOL directory", {
-            dir: currentPath,
-            status: mkRes.status,
-          });
-          createdNextcloudDirs.add(currentPath);
-        } catch (mkErr) {
-          logWarn("Nextcloud", "WebDAV MKCOL request error", {
-            dir: currentPath,
-            error: mkErr?.message,
-          });
-          createdNextcloudDirs.add(currentPath);
-        }
-      }
-    }
+    await ensureNextcloudDirectory(parentDir);
   }
 
   const putUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeWebDavPath(fullPath)}`;

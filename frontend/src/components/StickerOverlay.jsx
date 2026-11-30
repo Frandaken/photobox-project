@@ -123,7 +123,9 @@ export default function StickerOverlay({
     let cancelled = false;
     async function render() {
       if (!baseCanvasRef.current || !layout) return;
-      await renderComposition(baseCanvasRef.current, layout, background, photos);
+      await renderComposition(baseCanvasRef.current, layout, background, photos, {
+        qrPreview: true,
+      });
       if (!cancelled) setBaseReady(true);
     }
     render();

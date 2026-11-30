@@ -6,6 +6,8 @@
  * - "duplicate" (Duplikat sebagai item baru dengan ID & nama unik)
  */
 
+import { sanitizeLayoutElements } from "./layoutElements.js";
+
 export const PRESET_CATEGORIES = [
   { key: "layouts", label: "Layout / Frame", singular: "layout" },
   { key: "backgrounds", label: "Background", singular: "background" },
@@ -90,6 +92,9 @@ function sanitizeLayout(item, idx) {
       ? { useBackground: item.useBackground }
       : {}),
     slots,
+    ...(Array.isArray(item.elements)
+      ? { elements: sanitizeLayoutElements(item.elements) }
+      : {}),
   };
 }
 

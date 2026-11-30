@@ -14,8 +14,10 @@ import {
   IconPrinter,
 } from "./BoothIcons.jsx";
 import { createLogger } from "../utils/logger.js";
+import { layoutHasQrCode } from "../utils/layoutElements.js";
 
 const log = createLogger("DigitalCopy");
+const PREPARE_ENDPOINT = "/api/session/prepare";
 const UPLOAD_ENDPOINT = "/api/upload";
 
 export default function DigitalCopy({
@@ -38,20 +40,55 @@ export default function DigitalCopy({
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
 
+  const preparedTokenRef = useRef(null);
+
   useEffect(() => {
     let cancelled = false;
     async function run() {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const startMs = Date.now();
+      preparedTokenRef.current = null;
+
+      let preShareUrl = null;
+      if (layoutHasQrCode(layout)) {
+        try {
+          const prepRes = await fetch(PREPARE_ENDPOINT, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+          });
+          if (prepRes.ok) {
+            const prepData = await prepRes.json().catch(() => null);
+            if (prepData?.sessionToken) {
+              preparedTokenRef.current = prepData.sessionToken;
+            }
+            if (prepData?.shareUrl) {
+              preShareUrl = prepData.shareUrl;
+            }
+            if (!cancelled && prepData?.sessionName) {
+              setSessionName(prepData.sessionName);
+            }
+          }
+        } catch (prepErr) {
+          log.warn("Failed preparing Nextcloud share link before composite", {
+            error: prepErr?.message,
+          });
+        }
+      }
+
+      if (cancelled) return;
+
       log.info("Rendering final high-resolution composition", {
         layoutId: layout?.id,
         width: layout?.canvasWidth,
         height: layout?.canvasHeight,
         photos: chosenPhotos?.length || 0,
         stickers: stickers?.length || 0,
+        hasEmbeddedQrUrl: Boolean(preShareUrl),
       });
-      await renderComposition(canvas, layout, background, chosenPhotos);
+      await renderComposition(canvas, layout, background, chosenPhotos, {
+        shareUrl: preShareUrl,
+      });
       await drawStickers(canvas, stickers);
       const dataUrl = canvasToDataUrl(canvas, 0.95);
       log.info("Final composition rendered", {
@@ -59,6 +96,7 @@ export default function DigitalCopy({
         durationMs: Date.now() - startMs,
       });
       if (!cancelled) {
+        if (preShareUrl) setShareUrl(preShareUrl);
         setFinalDataUrl(dataUrl);
         setStatus("uploading");
       }
@@ -87,6 +125,9 @@ export default function DigitalCopy({
           body: JSON.stringify({
             finalImage: finalDataUrl,
             originalPhotos: allOriginalPhotos,
+            ...(preparedTokenRef.current
+              ? { sessionToken: preparedTokenRef.current }
+              : {}),
           }),
         });
 
