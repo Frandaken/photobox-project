@@ -11,6 +11,7 @@ import {
 import { createLogger } from "../utils/logger.js";
 import { getStoredBoothMode, setStoredBoothMode } from "../utils/boothMode.js";
 import {
+  BOOTH_NAME_TOKEN,
   TEXT_FONT_OPTIONS,
   createDefaultQrElement,
   createDefaultTextElement,
@@ -1107,9 +1108,16 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
       "lineHeight",
     ]);
     const parsedValue = numericFields.has(field) ? Number(value) || 0 : value;
-    const nextElements = (activeLayout.elements || []).map((el, i) =>
-      i === elIndex ? { ...el, [field]: parsedValue } : el
-    );
+    const nextElements = (activeLayout.elements || []).map((el, i) => {
+      if (i !== elIndex) return el;
+      if (
+        el.type === "qrcode" &&
+        (field === "width" || field === "height")
+      ) {
+        return { ...el, width: parsedValue, height: parsedValue };
+      }
+      return { ...el, [field]: parsedValue };
+    });
     const next = layoutsRef.current.map((l) =>
       l.id === activeLayout.id ? { ...l, elements: nextElements } : l
     );
@@ -1747,6 +1755,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
                             <InteractiveFrameEditor
                               layout={activeLayout}
+                              boothName={settings.boothName}
                               selectedItem={selectedFrameItem}
                               onSelectItem={setSelectedFrameItem}
                               onChangeSlot={handleChangeSlotLive}
@@ -2322,7 +2331,10 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                             X {Math.round(el.x)} · Y{" "}
                                             {Math.round(el.y)} ·{" "}
                                             {Math.round(el.width)}×
-                                            {Math.round(el.height)} px
+                                            {Math.round(
+                                              isQr ? el.width : el.height
+                                            )}{" "}
+                                            px{isQr ? " · 1:1" : ""}
                                           </span>
                                         </div>
 
@@ -2419,42 +2431,66 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                                 onBlur={commitActiveLayout}
                                               />
                                             </label>
-                                            <label className="admin-coord-cell">
-                                              <span className="admin-coord-key">
-                                                W
-                                              </span>
-                                              <input
-                                                type="number"
-                                                className="admin-coord-input"
-                                                value={el.width}
-                                                onChange={(e) =>
-                                                  updateElement(
-                                                    i,
-                                                    "width",
-                                                    e.target.value
-                                                  )
-                                                }
-                                                onBlur={commitActiveLayout}
-                                              />
-                                            </label>
-                                            <label className="admin-coord-cell">
-                                              <span className="admin-coord-key">
-                                                H
-                                              </span>
-                                              <input
-                                                type="number"
-                                                className="admin-coord-input"
-                                                value={el.height}
-                                                onChange={(e) =>
-                                                  updateElement(
-                                                    i,
-                                                    "height",
-                                                    e.target.value
-                                                  )
-                                                }
-                                                onBlur={commitActiveLayout}
-                                              />
-                                            </label>
+                                            {isQr ? (
+                                              <label className="admin-coord-cell is-span-2">
+                                                <span className="admin-coord-key">
+                                                  Ukuran 1:1
+                                                </span>
+                                                <input
+                                                  type="number"
+                                                  min={40}
+                                                  className="admin-coord-input"
+                                                  value={el.width}
+                                                  onChange={(e) =>
+                                                    updateElement(
+                                                      i,
+                                                      "width",
+                                                      e.target.value
+                                                    )
+                                                  }
+                                                  onBlur={commitActiveLayout}
+                                                />
+                                              </label>
+                                            ) : (
+                                              <>
+                                                <label className="admin-coord-cell">
+                                                  <span className="admin-coord-key">
+                                                    W
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    className="admin-coord-input"
+                                                    value={el.width}
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "width",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                                <label className="admin-coord-cell">
+                                                  <span className="admin-coord-key">
+                                                    H
+                                                  </span>
+                                                  <input
+                                                    type="number"
+                                                    className="admin-coord-input"
+                                                    value={el.height}
+                                                    onChange={(e) =>
+                                                      updateElement(
+                                                        i,
+                                                        "height",
+                                                        e.target.value
+                                                      )
+                                                    }
+                                                    onBlur={commitActiveLayout}
+                                                  />
+                                                </label>
+                                              </>
+                                            )}
                                           </div>
 
                                           {isQr ? (
@@ -2596,15 +2632,40 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                             </div>
                                           ) : (
                                             <div className="admin-el-style-stack">
-                                              <label className="admin-el-field">
-                                                <span className="admin-label">
-                                                  Isi Teks
-                                                </span>
+                                              <div className="admin-el-field">
+                                                <div className="admin-el-label-row">
+                                                  <span className="admin-label">
+                                                    Isi Teks
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    className="admin-el-var-btn"
+                                                    onClick={() => {
+                                                      const cur = String(
+                                                        el.text ?? ""
+                                                      );
+                                                      const sep =
+                                                        cur &&
+                                                        !/[\s\n]$/.test(cur)
+                                                          ? " "
+                                                          : "";
+                                                      updateElement(
+                                                        i,
+                                                        "text",
+                                                        `${cur}${sep}${BOOTH_NAME_TOKEN}`,
+                                                        true
+                                                      );
+                                                    }}
+                                                    title={`Sisipkan variabel ${BOOTH_NAME_TOKEN} untuk nama photobox aktif`}
+                                                  >
+                                                    + Nama Photobox
+                                                  </button>
+                                                </div>
                                                 <textarea
                                                   rows={2}
                                                   className="admin-input admin-textarea"
                                                   value={el.text ?? ""}
-                                                  placeholder="Tulis teks acara, tanggal, atau caption..."
+                                                  placeholder="Tulis teks acara, tanggal, atau gunakan {{booth_name}}..."
                                                   onChange={(e) =>
                                                     updateElement(
                                                       i,
@@ -2614,7 +2675,18 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                                   }
                                                   onBlur={commitActiveLayout}
                                                 />
-                                              </label>
+                                                <p className="admin-el-var-note">
+                                                  Gunakan{" "}
+                                                  <code>{BOOTH_NAME_TOKEN}</code>{" "}
+                                                  untuk menampilkan nama
+                                                  photobox aktif (
+                                                  <strong>
+                                                    {settings.boothName ||
+                                                      "Photobox"}
+                                                  </strong>
+                                                  ).
+                                                </p>
+                                              </div>
 
                                               <div className="admin-el-style-row is-font-row">
                                                 <label className="admin-el-field">

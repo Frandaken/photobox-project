@@ -24,6 +24,7 @@ export default function SelectBest({
   maxPhotos = 15,
   layout,
   background,
+  boothName = "Photobox",
   kioskMode = false,
   onAddPhotos,
   onConfirm,
@@ -116,7 +117,7 @@ export default function SelectBest({
         layout,
         background,
         chosenPhotos,
-        { showPlaceholders: true }
+        { showPlaceholders: true, boothName }
       );
       if (cancelled) return;
     }
@@ -124,7 +125,7 @@ export default function SelectBest({
     return () => {
       cancelled = true;
     };
-  }, [slotAssignments, allPhotos, layout, background]);
+  }, [slotAssignments, allPhotos, layout, background, boothName]);
 
   const triggerDropFlash = useCallback((slotIdx) => {
     if (slotIdx === null || slotIdx === undefined) return;

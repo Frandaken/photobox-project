@@ -331,6 +331,7 @@ export default function App() {
             maxPhotos={boothSettings.maxPhotos}
             layout={selectedLayout}
             background={selectedBackground}
+            boothName={boothSettings.boothName}
             kioskMode={isKioskMode}
             onAddPhotos={(newPhotos) => {
               log.debug("Appended external photos to session", {
@@ -364,6 +365,7 @@ export default function App() {
             layout={selectedLayout}
             background={selectedBackground}
             photos={chosenPhotos}
+            boothName={boothSettings.boothName}
             onConfirm={(stickers) => {
               setPlacedStickers(stickers);
               navigateTo("digitalCopy", { stickerCount: stickers.length });
@@ -380,6 +382,7 @@ export default function App() {
             chosenPhotos={chosenPhotos}
             stickers={placedStickers}
             allOriginalPhotos={rawPhotos}
+            boothName={boothSettings.boothName}
             kioskMode={isKioskMode}
             onDone={(dataUrl, nextcloudShareUrl, name) => {
               setFinalDataUrl(dataUrl);

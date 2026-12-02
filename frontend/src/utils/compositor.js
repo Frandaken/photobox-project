@@ -8,7 +8,7 @@
  * - AdminPanel (preview layout & slot saat mengedit frame)
  */
 
-import { getFontCssStack } from "./layoutElements.js";
+import { getFontCssStack, resolveElementText } from "./layoutElements.js";
 
 const QR_PREVIEW_SAMPLE_URL = "https://nextcloud.photobox/s/sample";
 
@@ -342,7 +342,7 @@ function wrapTextLines(ctx, rawText, maxWidth, letterSpacing) {
   return lines;
 }
 
-function drawTextElement(ctx, el) {
+function drawTextElement(ctx, el, options = {}) {
   const x = Number(el.x) || 0;
   const y = Number(el.y) || 0;
   const width = Math.max(40, Number(el.width) || 200);
@@ -358,7 +358,9 @@ function drawTextElement(ctx, el) {
   const letterSpacing = Number(el.letterSpacing) || 0;
   const lineHeight = Math.max(0.9, Number(el.lineHeight) || 1.2);
   const radius = Math.max(0, Number(el.borderRadius) || 0);
-  const textContent = typeof el.text === "string" ? el.text : "";
+  const textContent = resolveElementText(el.text, {
+    boothName: options.boothName,
+  });
 
   ctx.save();
   if (radius > 0 && ctx.roundRect) {
@@ -416,8 +418,9 @@ async function drawQrCodeElement(ctx, el, options = {}) {
 
   const x = Number(el.x) || 0;
   const y = Number(el.y) || 0;
-  const width = Math.max(40, Number(el.width) || 140);
-  const height = Math.max(40, Number(el.height) || 140);
+  const rawW = Number(el.width) || 140;
+  const rawH = Number(el.height) || rawW;
+  const boxSize = Math.max(40, Math.round(Math.min(rawW, rawH)));
   const fgColor = el.fgColor || "#13151F";
   const bgColor = el.bgColor || "#FFFFFF";
   const transparentBg = Boolean(el.transparentBg);
@@ -428,7 +431,7 @@ async function drawQrCodeElement(ctx, el, options = {}) {
     const qrMod = await import("qrcode");
     const QRCode = qrMod.default || qrMod;
 
-    const innerSize = Math.max(32, Math.round(Math.min(width, height) - padding * 2));
+    const innerSize = Math.max(32, Math.round(boxSize - padding * 2));
     const qrCanvas = document.createElement("canvas");
     await QRCode.toCanvas(qrCanvas, urlToEncode, {
       width: Math.max(160, innerSize * 2),
@@ -443,17 +446,17 @@ async function drawQrCodeElement(ctx, el, options = {}) {
     ctx.save();
     if (radius > 0 && ctx.roundRect) {
       ctx.beginPath();
-      ctx.roundRect(x, y, width, height, radius);
+      ctx.roundRect(x, y, boxSize, boxSize, radius);
       ctx.clip();
     }
 
     if (!transparentBg) {
       ctx.fillStyle = bgColor;
-      ctx.fillRect(x, y, width, height);
+      ctx.fillRect(x, y, boxSize, boxSize);
     }
 
-    const drawX = x + (width - innerSize) / 2;
-    const drawY = y + (height - innerSize) / 2;
+    const drawX = x + (boxSize - innerSize) / 2;
+    const drawY = y + (boxSize - innerSize) / 2;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(qrCanvas, drawX, drawY, innerSize, innerSize);
     ctx.restore();
@@ -521,13 +524,31 @@ export async function renderComposition(
   // 4. Lapisan Elemen Tambahan Layout (Teks & QR Code Nextcloud)
   const elements = Array.isArray(layout.elements) ? layout.elements : [];
   if (elements.length > 0) {
-    if (typeof document !== "undefined" && document.fonts?.ready) {
-      await document.fonts.ready.catch(() => {});
+    if (typeof document !== "undefined" && document.fonts) {
+      const fontLoads = [];
+      for (const el of elements) {
+        if (el?.type === "text" && el.fontFamily && document.fonts.load) {
+          const style = el.fontStyle === "italic" ? "italic" : "normal";
+          const weight = el.fontWeight || "700";
+          const size = Math.max(10, Number(el.fontSize) || 32);
+          fontLoads.push(
+            document.fonts
+              .load(`${style} ${weight} ${size}px "${el.fontFamily}"`)
+              .catch(() => {})
+          );
+        }
+      }
+      if (fontLoads.length) {
+        await Promise.all(fontLoads);
+      }
+      if (document.fonts.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
     }
     for (const el of elements) {
       if (!el || typeof el !== "object") continue;
       if (el.type === "text") {
-        drawTextElement(ctx, el);
+        drawTextElement(ctx, el, options);
       } else if (el.type === "qrcode") {
         await drawQrCodeElement(ctx, el, options);
       }

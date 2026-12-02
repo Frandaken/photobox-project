@@ -26,6 +26,7 @@ export default function DigitalCopy({
   chosenPhotos,
   stickers,
   allOriginalPhotos,
+  boothName = "Photobox",
   kioskMode = false,
   onDone,
   onBack,
@@ -88,6 +89,7 @@ export default function DigitalCopy({
       });
       await renderComposition(canvas, layout, background, chosenPhotos, {
         shareUrl: preShareUrl,
+        boothName,
       });
       await drawStickers(canvas, stickers);
       const dataUrl = canvasToDataUrl(canvas, 0.95);
@@ -105,7 +107,7 @@ export default function DigitalCopy({
     return () => {
       cancelled = true;
     };
-  }, [layout, background, chosenPhotos, stickers]);
+  }, [layout, background, chosenPhotos, stickers, boothName]);
 
   useEffect(() => {
     if (status !== "uploading" || !finalDataUrl) return;

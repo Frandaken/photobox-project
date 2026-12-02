@@ -5,6 +5,8 @@
  * 2. "text"   — Teks reguler dengan font & gaya dasar yang bisa dikustomisasi
  */
 
+export const BOOTH_NAME_TOKEN = "{{booth_name}}";
+
 export const TEXT_FONT_OPTIONS = [
   {
     value: "Plus Jakarta Sans",
@@ -12,9 +14,19 @@ export const TEXT_FONT_OPTIONS = [
     cssStack: "'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif",
   },
   {
+    value: "Montserrat",
+    label: "Montserrat (Geometris)",
+    cssStack: "'Montserrat', ui-sans-serif, system-ui, sans-serif",
+  },
+  {
     value: "Bricolage Grotesque",
     label: "Bricolage Grotesque (Display)",
     cssStack: "'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif",
+  },
+  {
+    value: "Tentang Nanti",
+    label: "Tentang Nanti (Tulisan Tangan)",
+    cssStack: "'Tentang Nanti', cursive, sans-serif",
   },
   {
     value: "Playfair Display",
@@ -41,6 +53,21 @@ export const TEXT_FONT_OPTIONS = [
 export function getFontCssStack(fontFamily) {
   const match = TEXT_FONT_OPTIONS.find((f) => f.value === fontFamily);
   return match ? match.cssStack : TEXT_FONT_OPTIONS[0].cssStack;
+}
+
+/**
+ * Mengganti variabel teks dinamis seperti {{booth_name}} dengan nama photobox aktif.
+ */
+export function resolveElementText(rawText, vars = {}) {
+  const str = typeof rawText === "string" ? rawText : "";
+  const boothName =
+    typeof vars?.boothName === "string" && vars.boothName.trim()
+      ? vars.boothName.trim()
+      : "Photobox";
+  return str.replace(
+    /\{\{\s*(booth_name|boothName|nama_photobox|nama_booth)\s*\}\}/gi,
+    boothName
+  );
 }
 
 export function layoutHasQrCode(layout) {
@@ -127,8 +154,14 @@ export function sanitizeLayoutElements(rawElements) {
       };
 
       if (el.type === "qrcode") {
+        const qrSize = Math.max(
+          40,
+          Math.round(Number(el.width) || Number(el.height) || 160)
+        );
         return {
           ...base,
+          width: qrSize,
+          height: qrSize,
           fgColor: sanitizeColor(el.fgColor, "#13151F"),
           bgColor: sanitizeColor(el.bgColor, "#FFFFFF"),
           transparentBg: Boolean(el.transparentBg),

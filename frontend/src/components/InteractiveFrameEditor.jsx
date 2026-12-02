@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { getFontCssStack } from "../utils/layoutElements.js";
+import {
+  getFontCssStack,
+  resolveElementText,
+} from "../utils/layoutElements.js";
 
 const MIN_BOX_SIZE = 40;
 
@@ -77,10 +80,12 @@ export function LayerMiniPreview({
     boxW = 18;
   }
 
+  const boxWVal = Number(slot?.width) || 0;
+  const boxHVal = variant === "qrcode" ? boxWVal : Number(slot?.height) || 0;
   const leftPct = ((Number(slot?.x) || 0) / cw) * 100;
   const topPct = ((Number(slot?.y) || 0) / ch) * 100;
-  const widthPct = ((Number(slot?.width) || 0) / cw) * 100;
-  const heightPct = ((Number(slot?.height) || 0) / ch) * 100;
+  const widthPct = (boxWVal / cw) * 100;
+  const heightPct = (boxHVal / ch) * 100;
 
   return (
     <div className="admin-layer-thumb-well" aria-hidden="true">
@@ -116,6 +121,7 @@ export function LayerMiniPreview({
  */
 export default function InteractiveFrameEditor({
   layout,
+  boothName = "Photobox",
   selectedItem,
   onSelectItem,
   onChangeSlot,
@@ -125,11 +131,15 @@ export default function InteractiveFrameEditor({
   const stageRef = useRef(null);
   const artboardRef = useRef(null);
   const interactionRef = useRef(null);
+  const nudgeTimerRef = useRef(null);
+  const nudgePendingRef = useRef(false);
+  const latestNudgeRef = useRef(null);
 
   const [stageWidth, setStageWidth] = useState(300);
-  const [snapGuides, setSnapGuides] = useState({ v: false, h: false });
+  const [snapGuides, setSnapGuides] = useState({ v: null, h: null });
   const [isDragging, setIsDragging] = useState(false);
   const [dimOverlay, setDimOverlay] = useState(false);
+  const [snapToElements, setSnapToElements] = useState(true);
 
   const cw = Math.max(100, Number(layout?.canvasWidth) || 1200);
   const ch = Math.max(100, Number(layout?.canvasHeight) || 1800);
@@ -171,6 +181,12 @@ export default function InteractiveFrameEditor({
 
     e.stopPropagation();
     e.preventDefault();
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+    ) {
+      document.activeElement.blur();
+    }
     onSelectItem({ kind, index: idx });
 
     const rect = board.getBoundingClientRect();
@@ -178,12 +194,48 @@ export default function InteractiveFrameEditor({
 
     e.currentTarget.setPointerCapture?.(e.pointerId);
 
+    const isFixedSquare = kind === "element" && item.type === "qrcode";
+    const startW = Math.max(MIN_BOX_SIZE, Number(item.width) || 160);
+    const startH = isFixedSquare
+      ? startW
+      : Math.max(MIN_BOX_SIZE, Number(item.height) || 80);
+
+    // Kumpulkan garis referensi (kiri/tengah/kanan & atas/tengah/bawah) dari semua elemen lain
+    const otherXTargets = [];
+    const otherYTargets = [];
+
+    slots.forEach((s, i) => {
+      if (kind === "slot" && i === idx) return;
+      const sx = Number(s.x) || 0;
+      const sy = Number(s.y) || 0;
+      const sw = Math.max(MIN_BOX_SIZE, Number(s.width) || 0);
+      const sh = Math.max(MIN_BOX_SIZE, Number(s.height) || 0);
+      otherXTargets.push(sx, sx + sw / 2, sx + sw);
+      otherYTargets.push(sy, sy + sh / 2, sy + sh);
+    });
+
+    elements.forEach((el, i) => {
+      if (kind === "element" && i === idx) return;
+      const ex = Number(el.x) || 0;
+      const ey = Number(el.y) || 0;
+      const ew = Math.max(MIN_BOX_SIZE, Number(el.width) || 0);
+      const eh =
+        el.type === "qrcode"
+          ? ew
+          : Math.max(MIN_BOX_SIZE, Number(el.height) || 0);
+      otherXTargets.push(ex, ex + ew / 2, ex + ew);
+      otherYTargets.push(ey, ey + eh / 2, ey + eh);
+    });
+
     interactionRef.current = {
       pointerId: e.pointerId,
       kind,
       idx,
       mode,
       handle,
+      isFixedSquare,
+      otherXTargets,
+      otherYTargets,
       startClientX: e.clientX,
       startClientY: e.clientY,
       pxPerCanvasX: rect.width / cw,
@@ -192,8 +244,8 @@ export default function InteractiveFrameEditor({
         ...item,
         x: Number(item.x) || 0,
         y: Number(item.y) || 0,
-        width: Math.max(MIN_BOX_SIZE, Number(item.width) || 160),
-        height: Math.max(MIN_BOX_SIZE, Number(item.height) || 80),
+        width: startW,
+        height: startH,
       },
       moved: false,
     };
@@ -211,105 +263,335 @@ export default function InteractiveFrameEditor({
     const snapTolX = Math.max(10, Math.round(cw * 0.018));
     const snapTolY = Math.max(10, Math.round(ch * 0.018));
 
-    let snappedV = false;
-    let snappedH = false;
+    let snappedV = null;
+    let snappedH = null;
 
-    const { startBox, mode, handle } = state;
+    const { startBox, mode, handle, isFixedSquare, otherXTargets, otherYTargets } =
+      state;
     let nextX = startBox.x;
     let nextY = startBox.y;
     let nextW = startBox.width;
     let nextH = startBox.height;
 
+    const findBestEdgeSnap = (edgePos, centerPos, otherTargets, tol) => {
+      let best = null;
+      const centerDiff = centerPos - edgePos;
+      if (Math.abs(centerDiff) <= tol) {
+        best = {
+          delta: centerDiff,
+          abs: Math.abs(centerDiff),
+          guide: { pos: centerPos, kind: "center" },
+        };
+      }
+      if (snapToElements) {
+        for (const target of otherTargets) {
+          const diff = target - edgePos;
+          const abs = Math.abs(diff);
+          if (abs <= tol && (!best || abs < best.abs)) {
+            best = {
+              delta: diff,
+              abs,
+              guide: { pos: target, kind: "element" },
+            };
+          }
+        }
+      }
+      return best;
+    };
+
     if (mode === "move") {
       nextX = Math.round(startBox.x + dx);
       nextY = Math.round(startBox.y + dy);
 
-      const centerX = nextX + nextW / 2;
-      if (!disableSnap && Math.abs(centerX - cw / 2) <= snapTolX) {
-        nextX = Math.round(cw / 2 - nextW / 2);
-        snappedV = true;
-      }
+      if (!disableSnap) {
+        // Vertical (X) snap: canvas center + optional other elements (left/center/right)
+        let bestX = null;
+        const centerDiffX = cw / 2 - (nextX + nextW / 2);
+        if (Math.abs(centerDiffX) <= snapTolX) {
+          bestX = {
+            delta: centerDiffX,
+            abs: Math.abs(centerDiffX),
+            guide: { pos: cw / 2, kind: "center" },
+          };
+        }
+        if (snapToElements) {
+          const anchorsX = [nextX, nextX + nextW / 2, nextX + nextW];
+          for (const anchor of anchorsX) {
+            for (const target of otherXTargets) {
+              const diff = target - anchor;
+              const abs = Math.abs(diff);
+              if (abs <= snapTolX && (!bestX || abs < bestX.abs)) {
+                bestX = {
+                  delta: diff,
+                  abs,
+                  guide: { pos: target, kind: "element" },
+                };
+              }
+            }
+          }
+        }
+        if (bestX) {
+          nextX = Math.round(nextX + bestX.delta);
+          snappedV = bestX.guide;
+        }
 
-      const centerY = nextY + nextH / 2;
-      if (!disableSnap && Math.abs(centerY - ch / 2) <= snapTolY) {
-        nextY = Math.round(ch / 2 - nextH / 2);
-        snappedH = true;
+        // Horizontal (Y) snap: canvas center + optional other elements (top/center/bottom)
+        let bestY = null;
+        const centerDiffY = ch / 2 - (nextY + nextH / 2);
+        if (Math.abs(centerDiffY) <= snapTolY) {
+          bestY = {
+            delta: centerDiffY,
+            abs: Math.abs(centerDiffY),
+            guide: { pos: ch / 2, kind: "center" },
+          };
+        }
+        if (snapToElements) {
+          const anchorsY = [nextY, nextY + nextH / 2, nextY + nextH];
+          for (const anchor of anchorsY) {
+            for (const target of otherYTargets) {
+              const diff = target - anchor;
+              const abs = Math.abs(diff);
+              if (abs <= snapTolY && (!bestY || abs < bestY.abs)) {
+                bestY = {
+                  delta: diff,
+                  abs,
+                  guide: { pos: target, kind: "element" },
+                };
+              }
+            }
+          }
+        }
+        if (bestY) {
+          nextY = Math.round(nextY + bestY.delta);
+          snappedH = bestY.guide;
+        }
       }
 
       nextX = Math.max(-nextW + 40, Math.min(cw - 40, nextX));
       nextY = Math.max(-nextH + 40, Math.min(ch - 40, nextY));
     } else if (mode === "resize" && handle) {
-      let left = startBox.x;
-      let top = startBox.y;
-      let right = startBox.x + startBox.width;
-      let bottom = startBox.y + startBox.height;
-
       const hasW = handle.includes("w");
       const hasE = handle.includes("e");
       const hasN = handle.includes("n");
       const hasS = handle.includes("s");
 
-      if (hasW) {
-        left = Math.min(right - MIN_BOX_SIZE, Math.round(startBox.x + dx));
-      }
-      if (hasE) {
-        right = Math.max(
-          left + MIN_BOX_SIZE,
-          Math.round(startBox.x + startBox.width + dx)
-        );
-      }
-      if (hasN) {
-        top = Math.min(bottom - MIN_BOX_SIZE, Math.round(startBox.y + dy));
-      }
-      if (hasS) {
-        bottom = Math.max(
-          top + MIN_BOX_SIZE,
-          Math.round(startBox.y + startBox.height + dy)
-        );
-      }
+      if (isFixedSquare) {
+        // Kunci rasio 1:1 (persegi) untuk QR Code pada semua 8 handle
+        const startLeft = startBox.x;
+        const startTop = startBox.y;
+        const startRight = startBox.x + startBox.width;
+        const startBottom = startBox.y + startBox.height;
+        const startSize = startBox.width;
 
-      if (!disableSnap && (hasW || hasE)) {
-        const curCenterX = (left + right) / 2;
-        if (Math.abs(curCenterX - cw / 2) <= snapTolX) {
-          if (hasE && cw - left - left >= MIN_BOX_SIZE) {
-            right = Math.round(cw - left);
-            snappedV = true;
-          } else if (hasW && right - (cw - right) >= MIN_BOX_SIZE) {
-            left = Math.round(cw - right);
-            snappedV = true;
+        const isCorner = (hasW || hasE) && (hasN || hasS);
+        let size = startSize;
+
+        if (isCorner) {
+          const candW = hasE ? startSize + dx : startSize - dx;
+          const candH = hasS ? startSize + dy : startSize - dy;
+          size =
+            Math.abs(candW - startSize) >= Math.abs(candH - startSize)
+              ? candW
+              : candH;
+          size = Math.max(MIN_BOX_SIZE, Math.round(size));
+
+          if (!disableSnap) {
+            const curXEdge = hasE ? startLeft + size : startRight - size;
+            const curYEdge = hasS ? startTop + size : startBottom - size;
+            const snapX = findBestEdgeSnap(
+              curXEdge,
+              cw / 2,
+              otherXTargets,
+              snapTolX
+            );
+            const snapY = findBestEdgeSnap(
+              curYEdge,
+              ch / 2,
+              otherYTargets,
+              snapTolY
+            );
+
+            if (snapX && (!snapY || snapX.abs <= snapY.abs)) {
+              const targetX = snapX.guide.pos;
+              const snappedSize = Math.round(
+                hasE ? targetX - startLeft : startRight - targetX
+              );
+              if (snappedSize >= MIN_BOX_SIZE) {
+                size = snappedSize;
+                snappedV = snapX.guide;
+              }
+            } else if (snapY) {
+              const targetY = snapY.guide.pos;
+              const snappedSize = Math.round(
+                hasS ? targetY - startTop : startBottom - targetY
+              );
+              if (snappedSize >= MIN_BOX_SIZE) {
+                size = snappedSize;
+                snappedH = snapY.guide;
+              }
+            }
           }
-        } else if (hasE && Math.abs(right - cw / 2) <= snapTolX) {
-          right = Math.round(cw / 2);
-          snappedV = true;
-        } else if (hasW && Math.abs(left - cw / 2) <= snapTolX) {
-          left = Math.round(cw / 2);
-          snappedV = true;
-        }
-      }
 
-      if (!disableSnap && (hasN || hasS)) {
-        const curCenterY = (top + bottom) / 2;
-        if (Math.abs(curCenterY - ch / 2) <= snapTolY) {
-          if (hasS && ch - top - top >= MIN_BOX_SIZE) {
-            bottom = Math.round(ch - top);
-            snappedH = true;
-          } else if (hasN && bottom - (ch - bottom) >= MIN_BOX_SIZE) {
-            top = Math.round(ch - bottom);
-            snappedH = true;
+          nextX = hasE ? startLeft : startRight - size;
+          nextY = hasS ? startTop : startBottom - size;
+          nextW = size;
+          nextH = size;
+        } else if (hasE || hasW) {
+          size = Math.max(
+            MIN_BOX_SIZE,
+            Math.round(hasE ? startSize + dx : startSize - dx)
+          );
+          if (!disableSnap) {
+            const curXEdge = hasE ? startLeft + size : startRight - size;
+            const snapX = findBestEdgeSnap(
+              curXEdge,
+              cw / 2,
+              otherXTargets,
+              snapTolX
+            );
+            if (snapX) {
+              const snappedSize = Math.round(
+                hasE
+                  ? snapX.guide.pos - startLeft
+                  : startRight - snapX.guide.pos
+              );
+              if (snappedSize >= MIN_BOX_SIZE) {
+                size = snappedSize;
+                snappedV = snapX.guide;
+              }
+            }
           }
-        } else if (hasS && Math.abs(bottom - ch / 2) <= snapTolY) {
-          bottom = Math.round(ch / 2);
-          snappedH = true;
-        } else if (hasN && Math.abs(top - ch / 2) <= snapTolY) {
-          top = Math.round(ch / 2);
-          snappedH = true;
+          nextX = hasE ? startLeft : startRight - size;
+          nextY = Math.round(startTop + startSize / 2 - size / 2);
+          nextW = size;
+          nextH = size;
+        } else {
+          // hasN || hasS
+          size = Math.max(
+            MIN_BOX_SIZE,
+            Math.round(hasS ? startSize + dy : startSize - dy)
+          );
+          if (!disableSnap) {
+            const curYEdge = hasS ? startTop + size : startBottom - size;
+            const snapY = findBestEdgeSnap(
+              curYEdge,
+              ch / 2,
+              otherYTargets,
+              snapTolY
+            );
+            if (snapY) {
+              const snappedSize = Math.round(
+                hasS
+                  ? snapY.guide.pos - startTop
+                  : startBottom - snapY.guide.pos
+              );
+              if (snappedSize >= MIN_BOX_SIZE) {
+                size = snappedSize;
+                snappedH = snapY.guide;
+              }
+            }
+          }
+          nextX = Math.round(startLeft + startSize / 2 - size / 2);
+          nextY = hasS ? startTop : startBottom - size;
+          nextW = size;
+          nextH = size;
         }
-      }
+      } else {
+        let left = startBox.x;
+        let top = startBox.y;
+        let right = startBox.x + startBox.width;
+        let bottom = startBox.y + startBox.height;
 
-      nextX = left;
-      nextY = top;
-      nextW = Math.max(MIN_BOX_SIZE, right - left);
-      nextH = Math.max(MIN_BOX_SIZE, bottom - top);
+        if (hasW) {
+          left = Math.min(right - MIN_BOX_SIZE, Math.round(startBox.x + dx));
+        }
+        if (hasE) {
+          right = Math.max(
+            left + MIN_BOX_SIZE,
+            Math.round(startBox.x + startBox.width + dx)
+          );
+        }
+        if (hasN) {
+          top = Math.min(bottom - MIN_BOX_SIZE, Math.round(startBox.y + dy));
+        }
+        if (hasS) {
+          bottom = Math.max(
+            top + MIN_BOX_SIZE,
+            Math.round(startBox.y + startBox.height + dy)
+          );
+        }
+
+        if (!disableSnap && (hasW || hasE)) {
+          const curCenterX = (left + right) / 2;
+          const movingEdge = hasE ? right : left;
+          const edgeSnap = findBestEdgeSnap(
+            movingEdge,
+            cw / 2,
+            otherXTargets,
+            snapTolX
+          );
+          const symDiff = Math.abs(curCenterX - cw / 2);
+
+          if (
+            edgeSnap &&
+            (symDiff > snapTolX || edgeSnap.abs <= symDiff)
+          ) {
+            if (hasE && edgeSnap.guide.pos - left >= MIN_BOX_SIZE) {
+              right = Math.round(edgeSnap.guide.pos);
+              snappedV = edgeSnap.guide;
+            } else if (hasW && right - edgeSnap.guide.pos >= MIN_BOX_SIZE) {
+              left = Math.round(edgeSnap.guide.pos);
+              snappedV = edgeSnap.guide;
+            }
+          } else if (symDiff <= snapTolX) {
+            if (hasE && cw - left - left >= MIN_BOX_SIZE) {
+              right = Math.round(cw - left);
+              snappedV = { pos: cw / 2, kind: "center" };
+            } else if (hasW && right - (cw - right) >= MIN_BOX_SIZE) {
+              left = Math.round(cw - right);
+              snappedV = { pos: cw / 2, kind: "center" };
+            }
+          }
+        }
+
+        if (!disableSnap && (hasN || hasS)) {
+          const curCenterY = (top + bottom) / 2;
+          const movingEdge = hasS ? bottom : top;
+          const edgeSnap = findBestEdgeSnap(
+            movingEdge,
+            ch / 2,
+            otherYTargets,
+            snapTolY
+          );
+          const symDiff = Math.abs(curCenterY - ch / 2);
+
+          if (
+            edgeSnap &&
+            (symDiff > snapTolY || edgeSnap.abs <= symDiff)
+          ) {
+            if (hasS && edgeSnap.guide.pos - top >= MIN_BOX_SIZE) {
+              bottom = Math.round(edgeSnap.guide.pos);
+              snappedH = edgeSnap.guide;
+            } else if (hasN && bottom - edgeSnap.guide.pos >= MIN_BOX_SIZE) {
+              top = Math.round(edgeSnap.guide.pos);
+              snappedH = edgeSnap.guide;
+            }
+          } else if (symDiff <= snapTolY) {
+            if (hasS && ch - top - top >= MIN_BOX_SIZE) {
+              bottom = Math.round(ch - top);
+              snappedH = { pos: ch / 2, kind: "center" };
+            } else if (hasN && bottom - (ch - bottom) >= MIN_BOX_SIZE) {
+              top = Math.round(ch - bottom);
+              snappedH = { pos: ch / 2, kind: "center" };
+            }
+          }
+        }
+
+        nextX = left;
+        nextY = top;
+        nextW = Math.max(MIN_BOX_SIZE, right - left);
+        nextH = Math.max(MIN_BOX_SIZE, bottom - top);
+      }
     }
 
     state.moved = true;
@@ -336,7 +618,7 @@ export default function InteractiveFrameEditor({
     const didMove = state.moved;
     interactionRef.current = null;
     setIsDragging(false);
-    setSnapGuides({ v: false, h: false });
+    setSnapGuides({ v: null, h: null });
     if (didMove) {
       onCommit?.();
     }
@@ -349,6 +631,9 @@ export default function InteractiveFrameEditor({
       ? slots[selectedItem.index] || null
       : null;
 
+  const activeIsQr =
+    selectedItem?.kind === "element" && activeBox?.type === "qrcode";
+
   const activeLabel = activeBox
     ? selectedItem.kind === "element"
       ? activeBox.label ||
@@ -359,9 +644,13 @@ export default function InteractiveFrameEditor({
   const centerSelectedBox = (axis) => {
     if (!selectedItem || !activeBox) return;
     const w = Math.max(MIN_BOX_SIZE, Number(activeBox.width) || 160);
-    const h = Math.max(MIN_BOX_SIZE, Number(activeBox.height) || 80);
+    const h = activeIsQr
+      ? w
+      : Math.max(MIN_BOX_SIZE, Number(activeBox.height) || 80);
     const updated = {
       ...activeBox,
+      width: w,
+      height: h,
       x: axis === "x" ? Math.round((cw - w) / 2) : Number(activeBox.x) || 0,
       y: axis === "y" ? Math.round((ch - h) / 2) : Number(activeBox.y) || 0,
     };
@@ -371,6 +660,119 @@ export default function InteractiveFrameEditor({
       onChangeSlot?.(selectedItem.index, updated, true);
     }
   };
+
+  latestNudgeRef.current = {
+    selectedItem,
+    slots,
+    elements,
+    cw,
+    ch,
+    onChangeSlot,
+    onChangeElement,
+    onCommit,
+  };
+
+  // Geser elemen / slot terpilih menggunakan tombol panah (1px, Shift+Panah = 10px)
+  useEffect(() => {
+    const isArrowKey = (key) =>
+      key === "ArrowUp" ||
+      key === "ArrowDown" ||
+      key === "ArrowLeft" ||
+      key === "ArrowRight";
+
+    const isEditableTarget = (target) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        return true;
+      }
+      if (target.isContentEditable) return true;
+      return Boolean(
+        target.closest("input, textarea, select, [contenteditable='true']")
+      );
+    };
+
+    const flushNudgeCommit = () => {
+      if (nudgeTimerRef.current) {
+        clearTimeout(nudgeTimerRef.current);
+        nudgeTimerRef.current = null;
+      }
+      if (nudgePendingRef.current) {
+        nudgePendingRef.current = false;
+        latestNudgeRef.current?.onCommit?.();
+      }
+    };
+
+    const handleKeyDown = (e) => {
+      if (!isArrowKey(e.key)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (interactionRef.current) return;
+      if (isEditableTarget(e.target)) return;
+
+      const ctx = latestNudgeRef.current;
+      if (!ctx?.selectedItem) return;
+
+      const { kind, index } = ctx.selectedItem;
+      const box = kind === "element" ? ctx.elements[index] : ctx.slots[index];
+      if (!box) return;
+
+      e.preventDefault();
+
+      const step = e.shiftKey ? 10 : 1;
+      const dx =
+        e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+      const dy =
+        e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+
+      const isQr = kind === "element" && box.type === "qrcode";
+      const w = Math.max(MIN_BOX_SIZE, Number(box.width) || 160);
+      const h = isQr ? w : Math.max(MIN_BOX_SIZE, Number(box.height) || 80);
+
+      const nextX = Math.max(
+        -w + 40,
+        Math.min(ctx.cw - 40, Math.round((Number(box.x) || 0) + dx))
+      );
+      const nextY = Math.max(
+        -h + 40,
+        Math.min(ctx.ch - 40, Math.round((Number(box.y) || 0) + dy))
+      );
+
+      const updated = {
+        ...box,
+        x: nextX,
+        y: nextY,
+        width: w,
+        height: h,
+      };
+
+      if (kind === "element") {
+        ctx.onChangeElement?.(index, updated, false);
+      } else {
+        ctx.onChangeSlot?.(index, updated, false);
+      }
+
+      nudgePendingRef.current = true;
+      if (nudgeTimerRef.current) clearTimeout(nudgeTimerRef.current);
+      nudgeTimerRef.current = setTimeout(flushNudgeCommit, 350);
+    };
+
+    const handleKeyUp = (e) => {
+      if (isArrowKey(e.key) && nudgePendingRef.current) {
+        flushNudgeCommit();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      if (nudgeTimerRef.current) {
+        clearTimeout(nudgeTimerRef.current);
+        nudgeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   return (
     <div className="admin-editor-wrap">
@@ -425,15 +827,31 @@ export default function InteractiveFrameEditor({
             />
           )}
 
-          {/* Layer 3: Garis Snap Tengah Vertikal & Horizontal */}
+          {/* Layer 3: Garis Snap Tengah & Snap Antar Elemen */}
           {snapGuides.v && (
-            <div className="admin-snap-guide-v" aria-hidden="true">
-              <span className="admin-snap-tag">Tengah X</span>
+            <div
+              className={`admin-snap-guide-v ${
+                snapGuides.v.kind === "element" ? "is-element" : ""
+              }`}
+              style={{ left: `${(snapGuides.v.pos / cw) * 100}%` }}
+              aria-hidden="true"
+            >
+              <span className="admin-snap-tag">
+                {snapGuides.v.kind === "center" ? "Tengah X" : "Sejajar X"}
+              </span>
             </div>
           )}
           {snapGuides.h && (
-            <div className="admin-snap-guide-h" aria-hidden="true">
-              <span className="admin-snap-tag">Tengah Y</span>
+            <div
+              className={`admin-snap-guide-h ${
+                snapGuides.h.kind === "element" ? "is-element" : ""
+              }`}
+              style={{ top: `${(snapGuides.h.pos / ch) * 100}%` }}
+              aria-hidden="true"
+            >
+              <span className="admin-snap-tag">
+                {snapGuides.h.kind === "center" ? "Tengah Y" : "Sejajar Y"}
+              </span>
             </div>
           )}
 
@@ -483,13 +901,18 @@ export default function InteractiveFrameEditor({
 
           {/* Layer 5: Elemen Tambahan Layout (QR Code Nextcloud & Teks Kustom) */}
           {elements.map((el, i) => {
+            const isQr = el.type === "qrcode";
+            const boxW = isQr
+              ? Math.max(MIN_BOX_SIZE, Number(el.width) || Number(el.height) || 140)
+              : Number(el.width) || 0;
+            const boxH = isQr ? boxW : Number(el.height) || 0;
+
             const leftPct = ((Number(el.x) || 0) / cw) * 100;
             const topPct = ((Number(el.y) || 0) / ch) * 100;
-            const widthPct = ((Number(el.width) || 0) / cw) * 100;
-            const heightPct = ((Number(el.height) || 0) / ch) * 100;
+            const widthPct = (boxW / cw) * 100;
+            const heightPct = (boxH / ch) * 100;
             const isSelected =
               selectedItem?.kind === "element" && selectedItem.index === i;
-            const isQr = el.type === "qrcode";
 
             const scaledRadius = Math.max(
               0,
@@ -544,15 +967,22 @@ export default function InteractiveFrameEditor({
                       ),
                       fontWeight: el.fontWeight || "700",
                       fontStyle: el.fontStyle === "italic" ? "italic" : "normal",
-                      textAlign: el.textAlign || "center",
                       letterSpacing: `${(Number(el.letterSpacing) || 0) * scale}px`,
                       lineHeight: Number(el.lineHeight) || 1.2,
                       paddingInline: el.bgColor
-                        ? Math.max(2, Math.round((Number(el.fontSize) || 32) * 0.35 * scale))
+                        ? Math.max(
+                            2,
+                            Math.round((Number(el.fontSize) || 32) * 0.35 * scale)
+                          )
                         : 2,
                     }}
                   >
-                    {el.text || ""}
+                    <span
+                      className="admin-artboard-text-inner"
+                      style={{ textAlign: el.textAlign || "center" }}
+                    >
+                      {resolveElementText(el.text, { boothName })}
+                    </span>
                   </div>
                 )}
 
@@ -579,16 +1009,34 @@ export default function InteractiveFrameEditor({
             {cw} × {ch} px · {slots.length} slot
             {elements.length > 0 ? ` · ${elements.length} elemen` : ""}
           </span>
-          {hasOverlay && (
-            <button
-              type="button"
-              className="admin-btn-ghost admin-btn-sm"
-              style={{ minHeight: 28, padding: "0 8px", fontSize: 12 }}
-              onClick={() => setDimOverlay((v) => !v)}
+          <div className="admin-artboard-foot-actions">
+            <label
+              className="admin-snap-switch"
+              title="Aktifkan agar kotak otomatis menempel sejajar dengan sisi dan titik tengah elemen lain"
             >
-              {dimOverlay ? "Overlay 100%" : "Transparankan Overlay"}
-            </button>
-          )}
+              <input
+                type="checkbox"
+                role="switch"
+                checked={snapToElements}
+                onChange={(e) => setSnapToElements(e.target.checked)}
+                className="admin-snap-switch-input"
+              />
+              <span className="admin-snap-switch-track" aria-hidden="true">
+                <span className="admin-snap-switch-thumb" />
+              </span>
+              <span className="admin-snap-switch-label">Snap antar elemen</span>
+            </label>
+            {hasOverlay && (
+              <button
+                type="button"
+                className="admin-btn-ghost admin-btn-sm"
+                style={{ minHeight: 28, padding: "0 8px", fontSize: 12 }}
+                onClick={() => setDimOverlay((v) => !v)}
+              >
+                {dimOverlay ? "Overlay 100%" : "Transparankan Overlay"}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -596,10 +1044,14 @@ export default function InteractiveFrameEditor({
       {activeBox ? (
         <div className="admin-align-bar">
           <div className="admin-align-info tabular-nums">
-            <strong>{activeLabel}</strong>
+            <strong>
+              {activeLabel}
+              {activeIsQr ? " (1:1)" : ""}
+            </strong>
             <span>
               X {Math.round(activeBox.x)} · Y {Math.round(activeBox.y)} ·{" "}
-              {Math.round(activeBox.width)}×{Math.round(activeBox.height)}
+              {Math.round(activeBox.width)}×
+              {Math.round(activeIsQr ? activeBox.width : activeBox.height)}
             </span>
           </div>
           <div className="admin-align-actions">
@@ -623,9 +1075,10 @@ export default function InteractiveFrameEditor({
         </div>
       ) : (
         <p className="admin-panel-desc" style={{ margin: 0 }}>
-          Seret kotak foto, QR, atau teks untuk memindahkan, tarik titik
-          sudut/sisi untuk ubah ukuran. Otomatis menempel di garis tengah; tahan
-          Alt untuk geser bebas.
+          Seret kotak foto, QR (rasio tetap 1:1), atau teks untuk memindahkan,
+          tarik titik sudut/sisi untuk ubah ukuran, atau gunakan tombol panah
+          (Shift+Panah 10px) untuk geser presisi. Tahan Alt untuk geser bebas
+          tanpa snap.
         </p>
       )}
     </div>

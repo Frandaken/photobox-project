@@ -71,6 +71,7 @@ export default function StickerOverlay({
   layout,
   background,
   photos,
+  boothName = "Photobox",
   onConfirm,
   onBack,
 }) {
@@ -125,6 +126,7 @@ export default function StickerOverlay({
       if (!baseCanvasRef.current || !layout) return;
       await renderComposition(baseCanvasRef.current, layout, background, photos, {
         qrPreview: true,
+        boothName,
       });
       if (!cancelled) setBaseReady(true);
     }
@@ -132,7 +134,7 @@ export default function StickerOverlay({
     return () => {
       cancelled = true;
     };
-  }, [layout, background, photos]);
+  }, [layout, background, photos, boothName]);
 
   const updateStickerClamped = useCallback(
     (uid, patch) => {
