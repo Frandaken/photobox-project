@@ -11,6 +11,7 @@ import { logVerbose, logInfo, logWarn } from "./logger.js";
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
 const LAYOUTS_FILE = path.join(DATA_DIR, "layouts.json");
+const FRAME_GROUPS_FILE = path.join(DATA_DIR, "frame-groups.json");
 const BACKGROUNDS_FILE = path.join(DATA_DIR, "backgrounds.json");
 const STICKERS_FILE = path.join(DATA_DIR, "stickers.json");
 const SETTINGS_FILE = path.join(DATA_DIR, "settings.json");
@@ -22,10 +23,38 @@ const DEFAULT_SETTINGS = {
   maxPhotos: 15,
 };
 
+const DEFAULT_FRAME_GROUPS = [
+  {
+    id: "group-1-foto",
+    name: "1 Foto",
+    description: "Satu foto klasik ukuran besar",
+    thumbnailUrl: null,
+  },
+  {
+    id: "group-2-foto",
+    name: "2 Foto",
+    description: "Dua pose berdampingan",
+    thumbnailUrl: null,
+  },
+  {
+    id: "group-3-foto",
+    name: "3 Foto",
+    description: "Strip vertikal tiga pose",
+    thumbnailUrl: null,
+  },
+  {
+    id: "group-4-foto",
+    name: "4 Foto",
+    description: "Grid empat pose favorit",
+    thumbnailUrl: null,
+  },
+];
+
 const DEFAULT_LAYOUTS = [
   {
     id: "strip-3",
     name: "Strip Vertikal",
+    groupId: "group-3-foto",
     paperHint: "2x6 Strip",
     canvasWidth: 600,
     canvasHeight: 1800,
@@ -39,6 +68,7 @@ const DEFAULT_LAYOUTS = [
   {
     id: "grid-4",
     name: "Grid Berempat",
+    groupId: "group-4-foto",
     paperHint: "4R",
     canvasWidth: 1200,
     canvasHeight: 1800,
@@ -53,6 +83,7 @@ const DEFAULT_LAYOUTS = [
   {
     id: "solo-1",
     name: "Klasik Solo",
+    groupId: "group-1-foto",
     paperHint: "3R",
     canvasWidth: 900,
     canvasHeight: 1200,
@@ -62,6 +93,7 @@ const DEFAULT_LAYOUTS = [
   {
     id: "duo-2",
     name: "Duo Samping",
+    groupId: "group-2-foto",
     paperHint: "4R",
     canvasWidth: 1600,
     canvasHeight: 1200,
@@ -295,6 +327,98 @@ export async function saveLayouts(layouts) {
   return layouts;
 }
 
+const GROUP_ID_REGEX = /^[a-zA-Z0-9_-]{1,80}$/;
+const MAX_FRAME_GROUPS = 100;
+const MAX_GROUP_THUMB_LENGTH = 5 * 1024 * 1024;
+
+export function sanitizeFrameGroups(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const usedIds = new Set();
+  const out = [];
+
+  for (let idx = 0; idx < rawList.length && out.length < MAX_FRAME_GROUPS; idx++) {
+    const item = rawList[idx];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+
+    let name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!name) name = `Grup ${out.length + 1}`;
+    if (name.length > 80) name = name.slice(0, 80);
+
+    let id =
+      typeof item.id === "string" && GROUP_ID_REGEX.test(item.id.trim())
+        ? item.id.trim()
+        : `group-${name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 40) || out.length + 1}`;
+    while (usedIds.has(id)) {
+      id = `${id.slice(0, 68)}-${out.length + 1}`;
+    }
+    usedIds.add(id);
+
+    let description =
+      typeof item.description === "string" ? item.description.trim() : "";
+    if (description.length > 160) description = description.slice(0, 160);
+
+    let thumbnailUrl = null;
+    if (typeof item.thumbnailUrl === "string") {
+      const trimmed = item.thumbnailUrl.trim();
+      if (trimmed && trimmed.length <= MAX_GROUP_THUMB_LENGTH) {
+        const isValidDataImage =
+          /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(trimmed);
+        let isValidHttpUrl = false;
+        if (!isValidDataImage) {
+          try {
+            const parsed = new URL(trimmed);
+            isValidHttpUrl =
+              parsed.protocol === "https:" || parsed.protocol === "http:";
+          } catch {}
+        }
+        if (isValidDataImage || isValidHttpUrl) {
+          thumbnailUrl = trimmed;
+        }
+      }
+    }
+
+    out.push({ id, name, description, thumbnailUrl });
+  }
+
+  return out;
+}
+
+export async function getFrameGroups() {
+  const fileName = path.basename(FRAME_GROUPS_FILE);
+  try {
+    const content = await fs.readFile(FRAME_GROUPS_FILE, "utf-8");
+    const trimmed = content?.trim();
+    if (!trimmed) {
+      await writeJson(FRAME_GROUPS_FILE, DEFAULT_FRAME_GROUPS).catch(() => {});
+      return DEFAULT_FRAME_GROUPS.map((g) => ({ ...g }));
+    }
+    const parsed = JSON.parse(trimmed);
+    if (!Array.isArray(parsed)) {
+      await writeJson(FRAME_GROUPS_FILE, DEFAULT_FRAME_GROUPS).catch(() => {});
+      return DEFAULT_FRAME_GROUPS.map((g) => ({ ...g }));
+    }
+    return sanitizeFrameGroups(parsed);
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      logWarn("DataStore", `Using defaults for ${fileName}`, {
+        reason: err.code || err.message,
+      });
+    }
+    await writeJson(FRAME_GROUPS_FILE, DEFAULT_FRAME_GROUPS).catch(() => {});
+    return DEFAULT_FRAME_GROUPS.map((g) => ({ ...g }));
+  }
+}
+
+export async function saveFrameGroups(groups) {
+  const sanitized = sanitizeFrameGroups(groups);
+  await writeJson(FRAME_GROUPS_FILE, sanitized);
+  return sanitized;
+}
+
 export async function getBackgrounds() {
   return readJsonOrDefault(BACKGROUNDS_FILE, DEFAULT_BACKGROUNDS);
 }
@@ -395,6 +519,9 @@ export async function resetDefaults(type = "all") {
   if (type === "all" || type === "layouts") {
     await writeJson(LAYOUTS_FILE, DEFAULT_LAYOUTS);
   }
+  if (type === "all" || type === "frameGroups" || type === "layouts") {
+    await writeJson(FRAME_GROUPS_FILE, DEFAULT_FRAME_GROUPS);
+  }
   if (type === "all" || type === "backgrounds") {
     await writeJson(BACKGROUNDS_FILE, DEFAULT_BACKGROUNDS);
   }
@@ -406,6 +533,7 @@ export async function resetDefaults(type = "all") {
   }
   return {
     layouts: DEFAULT_LAYOUTS,
+    frameGroups: DEFAULT_FRAME_GROUPS,
     backgrounds: DEFAULT_BACKGROUNDS,
     stickers: DEFAULT_STICKERS,
     settings: { ...DEFAULT_SETTINGS },

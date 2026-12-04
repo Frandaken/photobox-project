@@ -11,6 +11,44 @@ import { createLogger } from "../utils/logger.js";
 
 const log = createLogger("PhotoSession");
 
+const SHUTTER_TRIGGER_KEYS = new Set([
+  " ",
+  "Spacebar",
+  "Enter",
+  "F13",
+  "PageDown",
+  "PageUp",
+  "AudioVolumeUp",
+  "VolumeUp",
+  "Camera",
+  "MediaPlayPause",
+]);
+
+const SHUTTER_TRIGGER_CODES = new Set([
+  "Space",
+  "Enter",
+  "NumpadEnter",
+  "F13",
+  "PageDown",
+  "PageUp",
+  "AudioVolumeUp",
+  "VolumeUp",
+]);
+
+const REMOTE_SHUTTER_DEBOUNCE_MS = 250;
+
+function isEditableElement(el) {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable) return true;
+  return false;
+}
+
+function hasOpenModalDialog() {
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+}
+
 /**
  * Sound synthesis helper using Web Audio API (zero external assets, works offline).
  */
@@ -37,9 +75,13 @@ function playBeep(freq = 600, duration = 0.08) {
 export default function PhotoSession({
   requiredShots = 3,
   maxPhotos = 15,
+  photos: controlledPhotos,
   initialPhotos = [],
+  onAddPhoto,
+  onDeletePhoto,
   hideBackgroundStep = false,
   kioskMode = false,
+  shutterDisabled = false,
   onFinish,
   onBack,
 }) {
@@ -49,9 +91,11 @@ export default function PhotoSession({
   const streamRef = useRef(null);
   const timerIntervalRef = useRef(null);
 
-  const [photos, setPhotos] = useState(() =>
+  const isControlled = Array.isArray(controlledPhotos);
+  const [localPhotos, setLocalPhotos] = useState(() =>
     Array.isArray(initialPhotos) ? [...initialPhotos] : []
   );
+  const photos = isControlled ? controlledPhotos : localPhotos;
   const [facingMode, setFacingMode] = useState("user");
   const [hasMultipleCams, setHasMultipleCams] = useState(false);
   const [error, setError] = useState(null);
@@ -68,6 +112,21 @@ export default function PhotoSession({
       : 15;
   const hasPhotoLimit = normalizedMaxPhotos > 0;
   const isLimitReached = hasPhotoLimit && photos.length >= normalizedMaxPhotos;
+
+  const appendPhoto = useCallback(
+    (dataUrl) => {
+      if (!dataUrl) return;
+      if (onAddPhoto) {
+        onAddPhoto(dataUrl);
+        return;
+      }
+      setLocalPhotos((prev) => {
+        if (hasPhotoLimit && prev.length >= normalizedMaxPhotos) return prev;
+        return [...prev, dataUrl];
+      });
+    },
+    [onAddPhoto, hasPhotoLimit, normalizedMaxPhotos]
+  );
 
   useEffect(() => {
     if (navigator.mediaDevices?.enumerateDevices) {
@@ -276,16 +335,15 @@ export default function PhotoSession({
     ctx.restore();
 
     const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    setPhotos((prev) => {
-      if (hasPhotoLimit && prev.length >= normalizedMaxPhotos) return prev;
-      return [...prev, dataUrl];
-    });
+    appendPhoto(dataUrl);
 
     setFlash(true);
     setTimeout(() => setFlash(false), 160);
-  }, [ready, facingMode, isLimitReached, hasPhotoLimit, normalizedMaxPhotos]);
+  }, [ready, facingMode, isLimitReached, appendPhoto]);
 
-  const handleShutterClick = () => {
+  const lastRemoteTriggerRef = useRef(0);
+
+  const handleShutterClick = useCallback(() => {
     if (!ready || countdown !== null || isLimitReached) return;
 
     if (timerDuration === 0) {
@@ -309,15 +367,154 @@ export default function PhotoSession({
         handleCapture();
       }
     }, 1000);
-  };
+  }, [ready, countdown, isLimitReached, timerDuration, handleCapture]);
 
-  const handleCancelCountdown = () => {
+  const handleCancelCountdown = useCallback(() => {
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
     }
     setCountdown(null);
-  };
+  }, []);
+
+  const triggerRemoteShutter = useCallback(
+    (source) => {
+      if (shutterDisabled || hasOpenModalDialog()) return false;
+      const now = Date.now();
+      if (now - lastRemoteTriggerRef.current < REMOTE_SHUTTER_DEBOUNCE_MS) {
+        return false;
+      }
+      if (!ready || countdown !== null || isLimitReached) return false;
+
+      lastRemoteTriggerRef.current = now;
+      window.dispatchEvent(new Event("booth-activity"));
+      log.info("Triggered camera shutter via remote input", { source });
+      handleShutterClick();
+      return true;
+    },
+    [shutterDisabled, ready, countdown, isLimitReached, handleShutterClick]
+  );
+
+  // Wired remote shutter support: USB HID keyboards, foot pedals, presentation clickers,
+  // 3.5mm volume-up selfie shutters, and custom microcontroller switches
+  useEffect(() => {
+    if (shutterDisabled) return;
+
+    const handleKeyDown = (e) => {
+      if (e.defaultPrevented || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (hasOpenModalDialog()) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+
+      if (e.key === "Escape" && countdown !== null) {
+        e.preventDefault();
+        handleCancelCountdown();
+        return;
+      }
+
+      const isShutterKey =
+        SHUTTER_TRIGGER_KEYS.has(e.key) || SHUTTER_TRIGGER_CODES.has(e.code);
+      if (!isShutterKey) return;
+
+      e.preventDefault();
+      triggerRemoteShutter(`key:${e.code || e.key}`);
+    };
+
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, { capture: true });
+    };
+  }, [shutterDisabled, countdown, handleCancelCountdown, triggerRemoteShutter]);
+
+  // Wired USB arcade encoder / Gamepad API button support (polls only when a gamepad is connected)
+  useEffect(() => {
+    if (shutterDisabled || typeof navigator === "undefined" || !navigator.getGamepads) {
+      return;
+    }
+
+    let rafId = null;
+    const prevPressedByPad = new Map();
+
+    const hasConnectedGamepad = () => {
+      try {
+        const pads = navigator.getGamepads();
+        if (!pads) return false;
+        for (let i = 0; i < pads.length; i++) {
+          if (pads[i] && pads[i].connected) return true;
+        }
+      } catch {}
+      return false;
+    };
+
+    const pollGamepads = () => {
+      try {
+        const pads = navigator.getGamepads() || [];
+        let anyConnected = false;
+
+        for (let i = 0; i < pads.length; i++) {
+          const pad = pads[i];
+          if (!pad || !pad.connected) {
+            prevPressedByPad.delete(i);
+            continue;
+          }
+          anyConnected = true;
+          const prevStates = prevPressedByPad.get(i) || [];
+          const nextStates = [];
+          let newlyPressedIndex = -1;
+
+          for (let b = 0; b < pad.buttons.length; b++) {
+            const btn = pad.buttons[b];
+            const pressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
+            nextStates[b] = pressed;
+            if (pressed && !prevStates[b] && newlyPressedIndex === -1) {
+              newlyPressedIndex = b;
+            }
+          }
+
+          prevPressedByPad.set(i, nextStates);
+
+          if (newlyPressedIndex !== -1) {
+            window.dispatchEvent(new Event("booth-activity"));
+            triggerRemoteShutter(`gamepad:${i}:btn${newlyPressedIndex}`);
+          }
+        }
+
+        if (anyConnected) {
+          rafId = window.requestAnimationFrame(pollGamepads);
+        } else {
+          rafId = null;
+        }
+      } catch {
+        rafId = null;
+      }
+    };
+
+    const startPolling = () => {
+      if (rafId === null && hasConnectedGamepad()) {
+        rafId = window.requestAnimationFrame(pollGamepads);
+      }
+    };
+
+    const handleDisconnected = (e) => {
+      if (e?.gamepad) {
+        prevPressedByPad.delete(e.gamepad.index);
+      }
+    };
+
+    startPolling();
+    window.addEventListener("gamepadconnected", startPolling);
+    window.addEventListener("gamepaddisconnected", handleDisconnected);
+
+    return () => {
+      window.removeEventListener("gamepadconnected", startPolling);
+      window.removeEventListener("gamepaddisconnected", handleDisconnected);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [shutterDisabled, triggerRemoteShutter]);
 
   const handleFileUpload = (e) => {
     const files = Array.from(e.target.files || []);
@@ -335,11 +532,8 @@ export default function PhotoSession({
       const reader = new FileReader();
       reader.onload = (event) => {
         const dataUrl = event.target?.result;
-        if (dataUrl) {
-          setPhotos((prev) => {
-            if (hasPhotoLimit && prev.length >= normalizedMaxPhotos) return prev;
-            return [...prev, dataUrl];
-          });
+        if (typeof dataUrl === "string" && dataUrl) {
+          appendPhoto(dataUrl);
         }
       };
       reader.readAsDataURL(file);
@@ -386,17 +580,21 @@ export default function PhotoSession({
     ctx.fillText(`Jepretan #${count + 1} - ${theme.label}`, 480, 650);
 
     const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-    setPhotos((prev) => {
-      if (hasPhotoLimit && prev.length >= normalizedMaxPhotos) return prev;
-      return [...prev, dataUrl];
-    });
+    appendPhoto(dataUrl);
 
     setFlash(true);
     setTimeout(() => setFlash(false), 140);
   };
 
-  const handleDelete = (index) => {
-    setPhotos((prev) => prev.filter((_, i) => i !== index));
+  const handleDelete = (item, index) => {
+    if (onDeletePhoto) {
+      const photoId = typeof item === "object" && item !== null ? item.id : null;
+      if (photoId) {
+        onDeletePhoto(photoId);
+        return;
+      }
+    }
+    setLocalPhotos((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleFlip = () => {
@@ -654,7 +852,7 @@ export default function PhotoSession({
                   title={
                     isLimitReached
                       ? `Batas maksimal ${normalizedMaxPhotos} foto tercapai`
-                      : "Ambil foto"
+                      : "Ambil foto (Spasi / Enter / Remote)"
                   }
                   className="btn-interactive"
                 >
@@ -711,26 +909,31 @@ export default function PhotoSession({
               </div>
             ) : (
               <div style={styles.thumbGrid}>
-                {photos.map((src, i) => (
-                  <div key={i} style={styles.thumbItem}>
-                    <img
-                      src={src}
-                      alt={`Jepretan ${i + 1}`}
-                      style={styles.thumbImg}
-                    />
-                    <button
-                      type="button"
-                      style={styles.thumbDelete}
-                      onClick={() => handleDelete(i)}
-                      aria-label={`Hapus foto ${i + 1}`}
-                    >
-                      <IconClose size={13} />
-                    </button>
-                    <span style={styles.thumbNum} className="tabular-nums">
-                      {i + 1}
-                    </span>
-                  </div>
-                ))}
+                {photos.map((item, i) => {
+                  const src = typeof item === "string" ? item : item?.dataUrl;
+                  const itemKey =
+                    typeof item === "object" && item?.id ? item.id : `photo-${i}`;
+                  return (
+                    <div key={itemKey} style={styles.thumbItem}>
+                      <img
+                        src={src}
+                        alt={`Jepretan ${i + 1}`}
+                        style={styles.thumbImg}
+                      />
+                      <button
+                        type="button"
+                        style={styles.thumbDelete}
+                        onClick={() => handleDelete(item, i)}
+                        aria-label={`Hapus foto ${i + 1}`}
+                      >
+                        <IconClose size={13} />
+                      </button>
+                      <span style={styles.thumbNum} className="tabular-nums">
+                        {i + 1}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

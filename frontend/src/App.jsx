@@ -10,6 +10,10 @@ import {
   normalizeBoothMode,
 } from "./utils/boothMode.js";
 import { startVisitorHeartbeat } from "./utils/visitorTracker.js";
+import {
+  createSessionPhotoId,
+  createSessionUploader,
+} from "./utils/sessionUploader.js";
 
 const log = createLogger("App");
 const IDLE_TIMEOUT_SECONDS = 150;
@@ -53,12 +57,23 @@ export default function App() {
 
   const [selectedLayout, setSelectedLayout] = useState(null);
   const [selectedBackground, setSelectedBackground] = useState(null);
-  const [rawPhotos, setRawPhotos] = useState([]); // semua hasil jepretan sesi
+  const [rawPhotos, setRawPhotos] = useState([]); // [{ id, dataUrl }] semua hasil jepretan sesi
   const [chosenPhotos, setChosenPhotos] = useState([]); // subset yang dipilih, sejumlah slot layout
   const [placedStickers, setPlacedStickers] = useState([]);
   const [finalDataUrl, setFinalDataUrl] = useState(null); // hasil akhir untuk print
   const [shareUrl, setShareUrl] = useState(null); // URL share Nextcloud view-only
   const [sessionName, setSessionName] = useState(null); // misal "SESI 230426 193326"
+
+  const sessionUploaderRef = useRef(null);
+  if (!sessionUploaderRef.current) {
+    sessionUploaderRef.current = createSessionUploader();
+  }
+  const rawPhotosRef = useRef(rawPhotos);
+  rawPhotosRef.current = rawPhotos;
+  const rawPhotoUrls = useMemo(
+    () => rawPhotos.map((item) => item.dataUrl),
+    [rawPhotos]
+  );
 
   const [adminToken, setAdminToken] = useState(null); // null = admin panel tertutup
   const [boothSettings, setBoothSettings] = useState(() => ({
@@ -122,12 +137,48 @@ export default function App() {
     setScreen(nextScreen);
   };
 
+  const handleAddSessionPhoto = useCallback(
+    (dataUrl) => {
+      if (typeof dataUrl !== "string" || !dataUrl) return;
+      const maxCap =
+        Number.isFinite(Number(boothSettings.maxPhotos)) &&
+        Number(boothSettings.maxPhotos) > 0
+          ? Math.floor(Number(boothSettings.maxPhotos))
+          : 0;
+      if (maxCap > 0 && rawPhotosRef.current.length >= maxCap) return;
+
+      const id = createSessionPhotoId();
+      const nextList = [...rawPhotosRef.current, { id, dataUrl }];
+      rawPhotosRef.current = nextList;
+      setRawPhotos(nextList);
+      sessionUploaderRef.current.enqueueUpload(id, dataUrl);
+    },
+    [boothSettings.maxPhotos]
+  );
+
+  const handleDeleteSessionPhoto = useCallback((photoId) => {
+    if (!photoId) return;
+    const nextList = rawPhotosRef.current.filter((item) => item.id !== photoId);
+    rawPhotosRef.current = nextList;
+    setRawPhotos(nextList);
+    sessionUploaderRef.current.enqueueDelete(photoId);
+  }, []);
+
   const resetSession = (reason = "user") => {
     log.info("Resetting photobox session", { reason, fromScreen: screen });
     if (reason === "inactivity-timeout") {
       setTimedOutNotice(true);
       setTimeout(() => setTimedOutNotice(false), 3000);
     }
+    const shouldKeepOriginals =
+      reason === "completed" ||
+      screen === "done" ||
+      Boolean(sessionUploaderRef.current?.isFinalUploaded?.());
+    sessionUploaderRef.current?.dispose({
+      deleteOriginals: !shouldKeepOriginals,
+    });
+    sessionUploaderRef.current = createSessionUploader();
+    rawPhotosRef.current = [];
     setSelectedLayout(null);
     setSelectedBackground(null);
     setRawPhotos([]);
@@ -192,6 +243,7 @@ export default function App() {
       "keydown",
       "scroll",
       "wheel",
+      "booth-activity",
     ];
     events.forEach((ev) =>
       window.addEventListener(ev, handleUserActivity, { passive: true })
@@ -311,12 +363,16 @@ export default function App() {
           <PhotoSession
             requiredShots={selectedLayout?.requiredShots ?? 1}
             maxPhotos={boothSettings.maxPhotos}
-            initialPhotos={rawPhotos}
+            photos={rawPhotos}
+            onAddPhoto={handleAddSessionPhoto}
+            onDeletePhoto={handleDeleteSessionPhoto}
             hideBackgroundStep={skipBg}
             kioskMode={isKioskMode}
-            onFinish={(photos) => {
-              setRawPhotos(photos);
-              navigateTo("selectBest", { capturedCount: photos.length });
+            shutterDisabled={Boolean(adminToken)}
+            onFinish={() => {
+              navigateTo("selectBest", {
+                capturedCount: rawPhotosRef.current.length,
+              });
             }}
             onBack={() => navigateTo(skipBg ? "layout" : "background")}
           />
@@ -326,7 +382,7 @@ export default function App() {
       case "selectBest":
         return (
           <SelectBest
-            allPhotos={rawPhotos}
+            allPhotos={rawPhotoUrls}
             requiredShots={selectedLayout?.requiredShots ?? 1}
             maxPhotos={boothSettings.maxPhotos}
             layout={selectedLayout}
@@ -337,7 +393,7 @@ export default function App() {
               log.debug("Appended external photos to session", {
                 added: newPhotos.length,
               });
-              setRawPhotos((prev) => [...prev, ...newPhotos]);
+              (newPhotos || []).forEach((url) => handleAddSessionPhoto(url));
             }}
             onConfirm={(photos) => {
               setChosenPhotos(photos);
@@ -345,6 +401,8 @@ export default function App() {
             }}
             onTakeMore={(mode = "retake") => {
               if (mode === "retake") {
+                sessionUploaderRef.current?.deleteAllOriginals();
+                rawPhotosRef.current = [];
                 setRawPhotos([]);
                 setChosenPhotos([]);
                 navigateTo("session", { reason: "retake-clear" });
@@ -381,7 +439,9 @@ export default function App() {
             background={selectedBackground}
             chosenPhotos={chosenPhotos}
             stickers={placedStickers}
-            allOriginalPhotos={rawPhotos}
+            allOriginalPhotos={rawPhotoUrls}
+            rawPhotoItems={rawPhotos}
+            sessionUploader={sessionUploaderRef.current}
             boothName={boothSettings.boothName}
             kioskMode={isKioskMode}
             onDone={(dataUrl, nextcloudShareUrl, name) => {

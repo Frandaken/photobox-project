@@ -84,6 +84,9 @@ function sanitizeLayout(item, idx) {
     ...item,
     id: String(item.id || `layout-import-${Date.now()}-${idx}`),
     name: String(item.name || `Frame Impor ${idx + 1}`).trim(),
+    ...(typeof item.groupId === "string" && item.groupId.trim()
+      ? { groupId: item.groupId.trim() }
+      : {}),
     paperHint: item.paperHint ? String(item.paperHint) : "4R",
     canvasWidth: Math.max(100, Number(item.canvasWidth) || 1200),
     canvasHeight: Math.max(100, Number(item.canvasHeight) || 1800),

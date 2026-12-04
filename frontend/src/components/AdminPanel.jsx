@@ -39,6 +39,7 @@ import {
   IconClose,
   IconExternal,
   IconSettings,
+  IconBarChart,
 } from "./BoothIcons.jsx";
 import InteractiveFrameEditor, {
   LayerMiniPreview,
@@ -75,6 +76,13 @@ const SECTION_META = {
     subtitle:
       "Kelola aset stiker transparan PNG, WebP, atau SVG yang tersedia di layar dekorasi tamu.",
   },
+  stats: {
+    navLabel: "Statistik",
+    breadcrumb: "Statistik Penggunaan",
+    title: "Statistik Pengunjung & Frame",
+    subtitle:
+      "Pantau jumlah pengunjung dan frame mana yang paling sering digunakan oleh tamu.",
+  },
   settings: {
     navLabel: "Settings",
     breadcrumb: "Settings",
@@ -97,6 +105,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   const [statusLoading, setStatusLoading] = useState(true);
 
   const [layouts, setLayouts] = useState([]);
+  const [frameGroups, setFrameGroups] = useState([]);
   const [backgrounds, setBackgrounds] = useState([]);
   const [stickers, setStickers] = useState([]);
   const [settings, setSettings] = useState(() => ({
@@ -108,11 +117,18 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   const [savingSettings, setSavingSettings] = useState(false);
   const [visitorStats, setVisitorStats] = useState(null);
   const [visitorStatsLoading, setVisitorStatsLoading] = useState(false);
+  const [frameStats, setFrameStats] = useState(null);
+  const [frameStatsLoading, setFrameStatsLoading] = useState(false);
+  const [frameStatsPeriod, setFrameStatsPeriod] = useState("allTime"); // allTime | thisMonth | today
+  const [resetFrameStatsConfirm, setResetFrameStatsConfirm] = useState(false);
+  const [resettingFrameStats, setResettingFrameStats] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
 
   const [activeTab, setActiveTab] = useState("layouts");
+  const [layoutsSubTab, setLayoutsSubTab] = useState("frames"); // frames | groups
+  const [createGroupModal, setCreateGroupModal] = useState(null);
   const [selectedLayoutId, setSelectedLayoutId] = useState(null);
   const [selectedFrameItem, setSelectedFrameItem] = useState({
     kind: "slot",
@@ -120,6 +136,8 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   });
   const layoutsRef = useRef([]);
   layoutsRef.current = layouts;
+  const frameGroupsRef = useRef([]);
+  frameGroupsRef.current = frameGroups;
 
   // Modal impor preset JSON & resolusi bentrok (timpa vs duplikat)
   const [importModal, setImportModal] = useState(null);
@@ -367,9 +385,10 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
   const loadAll = async () => {
     setLoadingData(true);
     try {
-      const [layoutsData, bgData, stickersData, settingsData] =
+      const [layoutsData, groupsData, bgData, stickersData, settingsData] =
         await Promise.all([
           fetchJsonSafe("/api/layouts"),
+          fetchJsonSafe("/api/frame-groups").catch(() => []),
           fetchJsonSafe("/api/backgrounds"),
           fetchJsonSafe("/api/stickers"),
           fetchJsonSafe("/api/settings").catch(() => ({
@@ -381,6 +400,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         ]);
 
       const safeLayouts = Array.isArray(layoutsData) ? layoutsData : [];
+      const safeGroups = Array.isArray(groupsData) ? groupsData : [];
       const safeBgs = Array.isArray(bgData) ? bgData : [];
       const safeStickers = Array.isArray(stickersData) ? stickersData : [];
       const parsedMaxPhotos = Number(settingsData?.maxPhotos);
@@ -407,6 +427,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
       log.info("Loaded admin catalog", {
         layouts: safeLayouts.length,
+        frameGroups: safeGroups.length,
         backgrounds: safeBgs.length,
         stickers: safeStickers.length,
         boothName: safeSettings.boothName,
@@ -416,6 +437,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
       });
 
       setLayouts(safeLayouts);
+      setFrameGroups(safeGroups);
       setBackgrounds(safeBgs);
       setStickers(safeStickers);
       setSettings(safeSettings);
@@ -452,19 +474,74 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     }
   };
 
+  const loadFrameStats = async (silent = false) => {
+    if (!silent) setFrameStatsLoading(true);
+    try {
+      const data = await fetchJsonSafe(
+        "/api/admin/frame-stats",
+        { headers: authHeaders },
+        0
+      );
+      if (data && typeof data === "object") {
+        setFrameStats(data);
+      }
+    } catch (err) {
+      log.warn("Gagal memuat statistik penggunaan frame", {
+        error: err?.message || String(err),
+      });
+    } finally {
+      if (!silent) setFrameStatsLoading(false);
+    }
+  };
+
+  const handleResetFrameStats = async () => {
+    setResettingFrameStats(true);
+    try {
+      const data = await fetchJsonSafe(
+        "/api/admin/frame-stats",
+        {
+          method: "DELETE",
+          headers: authHeaders,
+        },
+        0
+      );
+      if (data?.stats) {
+        setFrameStats(data.stats);
+      } else {
+        await loadFrameStats(true);
+      }
+      setResetFrameStatsConfirm(false);
+      flashSaved("Statistik penggunaan frame diatur ulang", "ok");
+    } catch (err) {
+      log.warn("Gagal mengatur ulang statistik frame", {
+        error: err?.message || String(err),
+      });
+      flashSaved("Gagal mengatur ulang statistik frame", "error");
+    } finally {
+      setResettingFrameStats(false);
+    }
+  };
+
   useEffect(() => {
     loadStatus();
     loadAll();
     loadVisitorStats();
+    loadFrameStats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (activeTab !== "settings") return;
+    if (activeTab !== "settings" && activeTab !== "stats") return;
     loadVisitorStats(true);
+    if (activeTab === "stats") {
+      loadFrameStats(true);
+    }
     const intervalId = setInterval(() => {
       if (!document.hidden) {
         loadVisitorStats(true);
+        if (activeTab === "stats") {
+          loadFrameStats(true);
+        }
       }
     }, 15000);
     return () => clearInterval(intervalId);
@@ -482,8 +559,38 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       flashSaved(successMsg, "ok");
+      loadFrameStats(true);
     } catch {
       flashSaved("Gagal menyimpan ke server", "error");
+    }
+  };
+
+  const saveFrameGroups = async (
+    next,
+    successMsg = "Perubahan grup frame tersimpan"
+  ) => {
+    frameGroupsRef.current = next;
+    setFrameGroups(next);
+    try {
+      const data = await fetchJsonSafe(
+        "/api/admin/frame-groups",
+        {
+          method: "PUT",
+          headers: authHeaders,
+          body: JSON.stringify(next),
+        },
+        0
+      );
+      if (Array.isArray(data?.groups)) {
+        frameGroupsRef.current = data.groups;
+        setFrameGroups(data.groups);
+      }
+      flashSaved(successMsg, "ok");
+      return true;
+    } catch (err) {
+      log.warn("Failed saving frame groups", { error: err?.message });
+      flashSaved("Gagal menyimpan grup frame", "error");
+      return false;
     }
   };
 
@@ -754,6 +861,14 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
         setLayouts(data.layouts);
         if (data.layouts.length > 0) setSelectedLayoutId(data.layouts[0].id);
       }
+      if (
+        data.frameGroups &&
+        (resetConfirm.type === "all" ||
+          resetConfirm.type === "layouts" ||
+          resetConfirm.type === "frameGroups")
+      ) {
+        setFrameGroups(data.frameGroups);
+      }
       if (data.backgrounds && (resetConfirm.type === "all" || resetConfirm.type === "backgrounds")) {
         setBackgrounds(data.backgrounds);
       }
@@ -805,9 +920,12 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
   const addLayout = () => {
     const newId = `frame-${Date.now()}`;
+    const defaultGroupId =
+      activeLayout?.groupId || frameGroupsRef.current[0]?.id || null;
     const newLayout = {
       id: newId,
       name: "Frame Baru",
+      groupId: defaultGroupId,
       paperHint: "4R",
       canvasWidth: 1200,
       canvasHeight: 1800,
@@ -824,6 +942,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     const next = [...layouts, newLayout];
     setSelectedLayoutId(newId);
     setSelectedFrameItem({ kind: "slot", index: 0 });
+    setLayoutsSubTab("frames");
     saveLayouts(next, "Frame baru dibuat");
   };
 
@@ -834,6 +953,15 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     );
     layoutsRef.current = next;
     setLayouts(next);
+  };
+
+  const handleChangeActiveLayoutGroup = (groupIdValue) => {
+    if (!activeLayout) return;
+    const normalized = groupIdValue ? String(groupIdValue).trim() : null;
+    const next = layouts.map((l) =>
+      l.id === activeLayout.id ? { ...l, groupId: normalized } : l
+    );
+    saveLayouts(next, "Grup frame diperbarui");
   };
 
   const commitActiveLayout = () => {
@@ -849,6 +977,129 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
     setSelectedLayoutId(next[0].id);
     setSelectedFrameItem({ kind: "slot", index: 0 });
     saveLayouts(next, "Frame dihapus");
+  };
+
+  // --- Handlers Grup Frame ---
+  const openCreateGroupModal = (assignToActiveLayout = false) => {
+    setCreateGroupModal({
+      name: "",
+      description: "",
+      thumbnailUrl: null,
+      assignToActiveLayout,
+      saving: false,
+    });
+  };
+
+  const handleCreateGroupThumbUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const prepared = await prepareBackgroundImageFile(file, 960);
+      setCreateGroupModal((prev) =>
+        prev ? { ...prev, thumbnailUrl: prepared.dataUrl } : prev
+      );
+    } catch (err) {
+      flashSaved(err?.message || "Gagal memproses thumbnail", "error");
+    }
+  };
+
+  const handleSubmitCreateGroup = async (e) => {
+    e?.preventDefault?.();
+    if (!createGroupModal || createGroupModal.saving) return;
+    const trimmedName = createGroupModal.name.trim();
+    if (!trimmedName) {
+      flashSaved("Nama grup tidak boleh kosong", "warn");
+      return;
+    }
+
+    setCreateGroupModal((prev) => (prev ? { ...prev, saving: true } : prev));
+    const slug = trimmedName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32);
+    const newGroup = {
+      id: `group-${slug || "custom"}-${Date.now().toString(36)}`,
+      name: trimmedName.slice(0, 80),
+      description: createGroupModal.description.trim().slice(0, 160),
+      thumbnailUrl: createGroupModal.thumbnailUrl || null,
+    };
+
+    const nextGroups = [...frameGroupsRef.current, newGroup];
+    const ok = await saveFrameGroups(nextGroups, `Grup "${newGroup.name}" dibuat`);
+    if (ok && createGroupModal.assignToActiveLayout && activeLayout) {
+      const nextLayouts = layoutsRef.current.map((l) =>
+        l.id === activeLayout.id ? { ...l, groupId: newGroup.id } : l
+      );
+      await saveLayouts(nextLayouts, `Frame masuk ke grup "${newGroup.name}"`);
+    }
+    setCreateGroupModal(null);
+  };
+
+  const updateFrameGroupField = (groupId, field, value) => {
+    const next = frameGroupsRef.current.map((g) =>
+      g.id === groupId ? { ...g, [field]: value } : g
+    );
+    frameGroupsRef.current = next;
+    setFrameGroups(next);
+  };
+
+  const commitFrameGroups = () => {
+    const cleaned = frameGroupsRef.current.map((g) => ({
+      ...g,
+      name: (g.name || "").trim() || "Grup Tanpa Nama",
+      description: (g.description || "").trim(),
+    }));
+    saveFrameGroups(cleaned);
+  };
+
+  const handleUploadGroupThumbnail = async (groupId, e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const prepared = await prepareBackgroundImageFile(file, 960);
+      const next = frameGroupsRef.current.map((g) =>
+        g.id === groupId ? { ...g, thumbnailUrl: prepared.dataUrl } : g
+      );
+      await saveFrameGroups(next, "Thumbnail grup diperbarui");
+    } catch (err) {
+      log.warn("Failed uploading group thumbnail", { error: err?.message });
+      flashSaved(err?.message || "Gagal memproses thumbnail grup", "error");
+    }
+  };
+
+  const handleRemoveGroupThumbnail = (groupId) => {
+    const next = frameGroupsRef.current.map((g) =>
+      g.id === groupId ? { ...g, thumbnailUrl: null } : g
+    );
+    saveFrameGroups(next, "Thumbnail grup dihapus");
+  };
+
+  const moveFrameGroup = (groupId, delta) => {
+    const list = [...frameGroupsRef.current];
+    const idx = list.findIndex((g) => g.id === groupId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+    const [moved] = list.splice(idx, 1);
+    list.splice(targetIdx, 0, moved);
+    saveFrameGroups(list, "Urutan grup diperbarui");
+  };
+
+  const deleteFrameGroup = async (groupId) => {
+    const nextGroups = frameGroupsRef.current.filter((g) => g.id !== groupId);
+    await saveFrameGroups(nextGroups, "Grup frame dihapus");
+
+    const hasAffectedLayouts = layoutsRef.current.some(
+      (l) => l.groupId === groupId
+    );
+    if (hasAffectedLayouts) {
+      const nextLayouts = layoutsRef.current.map((l) =>
+        l.groupId === groupId ? { ...l, groupId: null } : l
+      );
+      await saveLayouts(nextLayouts, "Grup dihapus dan frame dilepas dari grup");
+    }
   };
 
   const handleUploadFrameOverlay = (e) => {
@@ -1529,6 +1780,24 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
 
           <button
             type="button"
+            className={`admin-nav-btn ${activeTab === "stats" ? "is-active" : ""}`}
+            onClick={() => setActiveTab("stats")}
+          >
+            <span className="admin-nav-label">
+              <span className="admin-nav-icon">
+                <IconBarChart size={17} />
+              </span>
+              <span>Statistik</span>
+            </span>
+            <span className="admin-nav-meta tabular-nums">
+              {frameStats
+                ? Number(frameStats.totals?.allTime || 0).toLocaleString("id-ID")
+                : "0"}
+            </span>
+          </button>
+
+          <button
+            type="button"
             className={`admin-nav-btn ${activeTab === "settings" ? "is-active" : ""}`}
             onClick={() => setActiveTab("settings")}
           >
@@ -1672,14 +1941,25 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                         <p className="admin-page-sub">{activeMeta.subtitle}</p>
                       </div>
                       <div className="admin-actions-row">
-                        <button
-                          type="button"
-                          className="admin-btn-primary"
-                          onClick={addLayout}
-                        >
-                          <IconPlus size={16} />
-                          <span>Buat Frame Baru</span>
-                        </button>
+                        {layoutsSubTab === "groups" ? (
+                          <button
+                            type="button"
+                            className="admin-btn-primary"
+                            onClick={() => openCreateGroupModal(false)}
+                          >
+                            <IconPlus size={16} />
+                            <span>Buat Grup Baru</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="admin-btn-primary"
+                            onClick={addLayout}
+                          >
+                            <IconPlus size={16} />
+                            <span>Buat Frame Baru</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="admin-btn-secondary"
@@ -1702,7 +1982,7 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                           type="button"
                           className="admin-btn-ghost"
                           onClick={() => requestResetDefaults("layouts")}
-                          title="Pulihkan seluruh frame bawaan"
+                          title="Pulihkan seluruh frame dan grup bawaan"
                         >
                           <IconRotateCcw size={15} />
                           <span>Pulihkan</span>
@@ -1710,29 +1990,84 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                       </div>
                     </div>
 
-                    {/* Pemilih Frame */}
-                    <div className="admin-frame-strip" role="tablist">
-                      {layouts.map((l) => (
-                        <button
-                          key={l.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={l.id === activeLayout?.id}
-                          className={`admin-frame-tab ${
-                            l.id === activeLayout?.id ? "is-active" : ""
-                          }`}
-                          onClick={() => {
-                            setSelectedLayoutId(l.id);
-                            setSelectedFrameItem({ kind: "slot", index: 0 });
-                          }}
-                        >
-                          <span>{l.name}</span>
-                          <span className="admin-frame-tab-count">
-                            {l.slots?.length || 0} slot
-                          </span>
-                        </button>
-                      ))}
+                    {/* Sub-tab Daftar Frame / Grup Frame */}
+                    <div
+                      className="admin-subtabs"
+                      role="tablist"
+                      aria-label="Submenu Frame dan Grup"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={layoutsSubTab === "frames"}
+                        className={`admin-subtab-btn ${
+                          layoutsSubTab === "frames" ? "is-active" : ""
+                        }`}
+                        onClick={() => setLayoutsSubTab("frames")}
+                      >
+                        <span>Daftar Frame</span>
+                        <span className="admin-subtab-count tabular-nums">
+                          {layouts.length}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={layoutsSubTab === "groups"}
+                        className={`admin-subtab-btn ${
+                          layoutsSubTab === "groups" ? "is-active" : ""
+                        }`}
+                        onClick={() => setLayoutsSubTab("groups")}
+                      >
+                        <span>Grup Frame</span>
+                        <span className="admin-subtab-count tabular-nums">
+                          {frameGroups.length}
+                        </span>
+                      </button>
                     </div>
+
+                    {layoutsSubTab === "frames" && (
+                      <>
+                        {/* Pemilih Frame */}
+                        <div className="admin-frame-strip" role="tablist">
+                          {layouts.map((l) => {
+                            const frameUsageCount =
+                              frameStats?.frames?.find((f) => f.id === l.id)
+                                ?.allTime || 0;
+                            const groupObj = frameGroups.find(
+                              (g) => g.id === l.groupId
+                            );
+                            return (
+                              <button
+                                key={l.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={l.id === activeLayout?.id}
+                                className={`admin-frame-tab ${
+                                  l.id === activeLayout?.id ? "is-active" : ""
+                                }`}
+                                onClick={() => {
+                                  setSelectedLayoutId(l.id);
+                                  setSelectedFrameItem({
+                                    kind: "slot",
+                                    index: 0,
+                                  });
+                                }}
+                              >
+                                <span>{l.name}</span>
+                                <span className="admin-frame-tab-count">
+                                  {l.slots?.length || 0} slot
+                                  {groupObj ? ` · ${groupObj.name}` : ""}
+                                  {frameUsageCount > 0 && (
+                                    <span className="admin-frame-tab-uses tabular-nums">
+                                      · {frameUsageCount.toLocaleString("id-ID")}×
+                                    </span>
+                                  )}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
 
                     {activeLayout && (
                       <div className="admin-layout-grid">
@@ -1903,6 +2238,41 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                                 }
                                 onBlur={commitActiveLayout}
                               />
+                            </div>
+
+                            <div className="admin-field">
+                              <label
+                                htmlFor="admin-frame-group"
+                                className="admin-label"
+                              >
+                                Grup Frame
+                              </label>
+                              <div className="admin-group-select-row">
+                                <select
+                                  id="admin-frame-group"
+                                  className="admin-input"
+                                  value={activeLayout.groupId || ""}
+                                  onChange={(e) =>
+                                    handleChangeActiveLayoutGroup(e.target.value)
+                                  }
+                                >
+                                  <option value="">— Tanpa grup —</option>
+                                  {frameGroups.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                      {g.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  className="admin-btn-secondary admin-btn-sm"
+                                  onClick={() => openCreateGroupModal(true)}
+                                  title="Buat grup baru dan langsung pilih untuk frame ini"
+                                >
+                                  <IconPlus size={14} />
+                                  <span>Grup</span>
+                                </button>
+                              </div>
                             </div>
 
                             <div className="admin-field">
@@ -3012,6 +3382,229 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                         </div>
                       </div>
                     )}
+                      </>
+                    )}
+
+                    {layoutsSubTab === "groups" && (
+                      <div className="admin-panel">
+                        <div className="admin-panel-head">
+                          <div>
+                            <h2 className="admin-panel-title">
+                              Daftar Grup Frame
+                            </h2>
+                            <p className="admin-panel-desc">
+                              Tamu akan memilih kartu grup terlebih dahulu
+                              sebelum melihat desain frame di dalamnya. Unggah
+                              thumbnail agar tiap kartu tampil lebih jelas.
+                            </p>
+                          </div>
+                        </div>
+
+                        {frameGroups.length === 0 ? (
+                          <div
+                            style={{
+                              padding: "36px 20px",
+                              textAlign: "center",
+                              color: "#8E97B0",
+                              display: "flex",
+                              flexDirection: "column",
+                              alignItems: "center",
+                              gap: 12,
+                            }}
+                          >
+                            <p style={{ margin: 0, fontSize: 14 }}>
+                              Belum ada grup frame. Buat grup seperti &ldquo;2
+                              Foto&rdquo;, &ldquo;3 Foto&rdquo;, atau &ldquo;4
+                              Foto&rdquo; untuk mengelompokkan frame.
+                            </p>
+                            <button
+                              type="button"
+                              className="admin-btn-primary"
+                              onClick={() => openCreateGroupModal(false)}
+                            >
+                              <IconPlus size={15} />
+                              <span>Buat Grup Pertama</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="admin-group-grid">
+                            {frameGroups.map((group, idx) => {
+                              const assignedCount = layouts.filter(
+                                (l) => l.groupId === group.id
+                              ).length;
+
+                              return (
+                                <div key={group.id} className="admin-group-card">
+                                  <div className="admin-group-thumb-stage">
+                                    {group.thumbnailUrl ? (
+                                      <img
+                                        src={group.thumbnailUrl}
+                                        alt={group.name}
+                                        referrerPolicy="no-referrer"
+                                        className="admin-group-thumb-img"
+                                      />
+                                    ) : (
+                                      <div className="admin-group-thumb-empty">
+                                        <IconImagePlus size={22} />
+                                        <span>
+                                          Belum ada thumbnail · otomatis memakai
+                                          pratinjau frame
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="admin-group-card-body">
+                                    <div
+                                      style={{
+                                        display: "flex",
+                                        gap: 8,
+                                        flexWrap: "wrap",
+                                      }}
+                                    >
+                                      <label
+                                        className="admin-btn-secondary admin-btn-sm"
+                                        style={{ flex: 1 }}
+                                      >
+                                        <IconImagePlus size={14} />
+                                        <span>
+                                          {group.thumbnailUrl
+                                            ? "Ganti Thumbnail"
+                                            : "Unggah Thumbnail"}
+                                        </span>
+                                        <input
+                                          type="file"
+                                          accept="image/png,image/jpeg,image/webp,image/gif"
+                                          style={{ display: "none" }}
+                                          onChange={(e) =>
+                                            handleUploadGroupThumbnail(
+                                              group.id,
+                                              e
+                                            )
+                                          }
+                                        />
+                                      </label>
+                                      {group.thumbnailUrl && (
+                                        <button
+                                          type="button"
+                                          className="admin-btn-danger admin-btn-sm"
+                                          onClick={() =>
+                                            handleRemoveGroupThumbnail(group.id)
+                                          }
+                                          title="Hapus thumbnail grup"
+                                        >
+                                          <IconTrash size={14} />
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    <div className="admin-field">
+                                      <label
+                                        htmlFor={`group-name-${group.id}`}
+                                        className="admin-label"
+                                      >
+                                        Nama Grup
+                                      </label>
+                                      <input
+                                        id={`group-name-${group.id}`}
+                                        className="admin-input"
+                                        maxLength={80}
+                                        value={group.name}
+                                        placeholder="Misal: 3 Foto"
+                                        onChange={(e) =>
+                                          updateFrameGroupField(
+                                            group.id,
+                                            "name",
+                                            e.target.value
+                                          )
+                                        }
+                                        onBlur={commitFrameGroups}
+                                      />
+                                    </div>
+
+                                    <div className="admin-field">
+                                      <label
+                                        htmlFor={`group-desc-${group.id}`}
+                                        className="admin-label"
+                                      >
+                                        Deskripsi Singkat (opsional)
+                                      </label>
+                                      <input
+                                        id={`group-desc-${group.id}`}
+                                        className="admin-input"
+                                        maxLength={160}
+                                        value={group.description || ""}
+                                        placeholder="Misal: Strip 3 pose klasik"
+                                        onChange={(e) =>
+                                          updateFrameGroupField(
+                                            group.id,
+                                            "description",
+                                            e.target.value
+                                          )
+                                        }
+                                        onBlur={commitFrameGroups}
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="admin-group-card-foot">
+                                    <span
+                                      className="admin-panel-desc tabular-nums"
+                                      style={{ margin: 0, fontWeight: 600 }}
+                                    >
+                                      {assignedCount} frame terhubung
+                                    </span>
+                                    <div
+                                      style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        gap: 4,
+                                      }}
+                                    >
+                                      <button
+                                        type="button"
+                                        className="admin-btn-icon"
+                                        disabled={idx === 0}
+                                        onClick={() =>
+                                          moveFrameGroup(group.id, -1)
+                                        }
+                                        aria-label="Pindahkan grup ke atas"
+                                        title="Geser lebih awal"
+                                      >
+                                        <IconChevronUp size={15} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="admin-btn-icon"
+                                        disabled={idx === frameGroups.length - 1}
+                                        onClick={() =>
+                                          moveFrameGroup(group.id, 1)
+                                        }
+                                        aria-label="Pindahkan grup ke bawah"
+                                        title="Geser lebih akhir"
+                                      >
+                                        <IconChevronDown size={15} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="admin-btn-danger admin-btn-sm"
+                                        onClick={() =>
+                                          deleteFrameGroup(group.id)
+                                        }
+                                        aria-label={`Hapus grup ${group.name}`}
+                                        title="Hapus grup ini"
+                                      >
+                                        <IconTrash size={14} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -3971,7 +4564,386 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
                 )}
 
                 {/* ==================================================== */}
-                {/* TAB 5: SETTINGS (LOGO & NAMA PHOTOBOX)               */}
+                {/* TAB 5: STATISTIK PENGUNJUNG & PENGGUNAAN FRAME       */}
+                {/* ==================================================== */}
+                {activeTab === "stats" && (() => {
+                  const periodKey = frameStatsPeriod;
+                  const periodLabel =
+                    periodKey === "today"
+                      ? "Hari ini"
+                      : periodKey === "thisMonth"
+                      ? "Bulan ini"
+                      : "Semua waktu";
+
+                  const rawFrames = Array.isArray(frameStats?.frames)
+                    ? frameStats.frames
+                    : [];
+                  const sortedFrames = [...rawFrames].sort((a, b) => {
+                    const diff = (b[periodKey] || 0) - (a[periodKey] || 0);
+                    if (diff !== 0) return diff;
+                    if (b.allTime !== a.allTime) return b.allTime - a.allTime;
+                    return (a.name || "").localeCompare(b.name || "", "id-ID");
+                  });
+
+                  const periodTotal = Number(
+                    frameStats?.totals?.[periodKey] || 0
+                  );
+                  const maxCount = sortedFrames.reduce(
+                    (max, f) => Math.max(max, Number(f[periodKey] || 0)),
+                    0
+                  );
+                  const topFrame =
+                    sortedFrames.length > 0 &&
+                    Number(sortedFrames[0][periodKey] || 0) > 0
+                      ? sortedFrames[0]
+                      : null;
+                  const usedFrameCount = sortedFrames.filter(
+                    (f) => Number(f[periodKey] || 0) > 0
+                  ).length;
+
+                  const formatLastUsed = (iso) => {
+                    if (!iso) return "Belum pernah dipakai";
+                    try {
+                      return (
+                        "Terakhir " +
+                        new Intl.DateTimeFormat("id-ID", {
+                          day: "numeric",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          timeZone: "Asia/Jakarta",
+                        }).format(new Date(iso)) +
+                        " WIB"
+                      );
+                    } catch {
+                      return "Pernah dipakai";
+                    }
+                  };
+
+                  return (
+                    <>
+                      <div className="admin-page-head">
+                        <div>
+                          <h1 className="admin-page-title">
+                            {activeMeta.title}
+                          </h1>
+                          <p className="admin-page-sub">
+                            {activeMeta.subtitle}
+                          </p>
+                        </div>
+                        <div className="admin-actions-row">
+                          <button
+                            type="button"
+                            className="admin-btn-secondary"
+                            disabled={frameStatsLoading || visitorStatsLoading}
+                            onClick={() => {
+                              loadVisitorStats(false);
+                              loadFrameStats(false);
+                            }}
+                          >
+                            <IconRefresh size={15} />
+                            <span>
+                              {frameStatsLoading ? "Memuat…" : "Perbarui"}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="admin-btn-ghost"
+                            disabled={
+                              resettingFrameStats ||
+                              Number(frameStats?.totals?.allTime || 0) === 0
+                            }
+                            onClick={() => setResetFrameStatsConfirm(true)}
+                            title="Atur ulang seluruh hitungan statistik frame ke 0"
+                          >
+                            <IconRotateCcw size={15} />
+                            <span>Reset Statistik</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Ringkasan Statistik Pengunjung */}
+                      <div
+                        className="admin-panel"
+                        style={{ marginBottom: 20 }}
+                      >
+                        <div className="admin-panel-head">
+                          <div>
+                            <h2 className="admin-panel-title">
+                              Statistik pengunjung
+                            </h2>
+                            <p className="admin-panel-desc">
+                              Perangkat aktif saat ini serta total pengunjung
+                              unik (WIB).
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="admin-visitor-stats-grid">
+                          <div className="admin-visitor-stat-card">
+                            <div className="admin-visitor-stat-label">
+                              <span
+                                className="admin-visitor-dot"
+                                aria-hidden="true"
+                              />
+                              <span>Online sekarang</span>
+                            </div>
+                            <div className="admin-visitor-stat-value tabular-nums">
+                              {visitorStats
+                                ? Number(
+                                    visitorStats.online || 0
+                                  ).toLocaleString("id-ID")
+                                : "—"}
+                            </div>
+                            <div className="admin-visitor-stat-sub">
+                              Aktif dalam 60 detik terakhir
+                            </div>
+                          </div>
+
+                          <div className="admin-visitor-stat-card">
+                            <div className="admin-visitor-stat-label">
+                              <span>Pengunjung hari ini</span>
+                            </div>
+                            <div className="admin-visitor-stat-value tabular-nums">
+                              {visitorStats
+                                ? Number(
+                                    visitorStats.today || 0
+                                  ).toLocaleString("id-ID")
+                                : "—"}
+                            </div>
+                            <div className="admin-visitor-stat-sub">
+                              {visitorStats?.todayDate
+                                ? new Intl.DateTimeFormat("id-ID", {
+                                    day: "numeric",
+                                    month: "short",
+                                    year: "numeric",
+                                  }).format(
+                                    new Date(
+                                      `${visitorStats.todayDate}T00:00:00+07:00`
+                                    )
+                                  )
+                                : "Hari ini (WIB)"}
+                            </div>
+                          </div>
+
+                          <div className="admin-visitor-stat-card">
+                            <div className="admin-visitor-stat-label">
+                              <span>Pengunjung bulan ini</span>
+                            </div>
+                            <div className="admin-visitor-stat-value tabular-nums">
+                              {visitorStats
+                                ? Number(
+                                    visitorStats.thisMonth || 0
+                                  ).toLocaleString("id-ID")
+                                : "—"}
+                            </div>
+                            <div className="admin-visitor-stat-sub">
+                              {visitorStats?.currentMonth
+                                ? new Intl.DateTimeFormat("id-ID", {
+                                    month: "long",
+                                    year: "numeric",
+                                  }).format(
+                                    new Date(
+                                      `${visitorStats.currentMonth}-01T00:00:00+07:00`
+                                    )
+                                  )
+                                : "Bulan berjalan"}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Statistik Penggunaan Frame */}
+                      <div className="admin-panel">
+                        <div className="admin-frame-stats-controls">
+                          <div>
+                            <h2 className="admin-panel-title">
+                              Statistik penggunaan frame
+                            </h2>
+                            <p className="admin-panel-desc">
+                              Dihitung otomatis setiap kali sesi foto selesai
+                              disimpan ({periodLabel.toLowerCase()}).
+                            </p>
+                          </div>
+
+                          <div
+                            className="admin-mode-segmented"
+                            role="group"
+                            aria-label="Filter periode statistik frame"
+                          >
+                            {[
+                              { key: "today", label: "Hari Ini" },
+                              { key: "thisMonth", label: "Bulan Ini" },
+                              { key: "allTime", label: "Semua" },
+                            ].map((opt) => (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                className={`admin-mode-btn ${
+                                  frameStatsPeriod === opt.key
+                                    ? "is-active"
+                                    : ""
+                                }`}
+                                aria-pressed={frameStatsPeriod === opt.key}
+                                onClick={() => setFrameStatsPeriod(opt.key)}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="admin-visitor-stats-grid">
+                          <div className="admin-visitor-stat-card">
+                            <div className="admin-visitor-stat-label">
+                              <span>Total penggunaan ({periodLabel})</span>
+                            </div>
+                            <div className="admin-visitor-stat-value tabular-nums">
+                              {frameStats
+                                ? periodTotal.toLocaleString("id-ID")
+                                : "—"}
+                            </div>
+                            <div className="admin-visitor-stat-sub">
+                              Sesi selesai tersimpan
+                            </div>
+                          </div>
+
+                          <div className="admin-visitor-stat-card">
+                            <div className="admin-visitor-stat-label">
+                              <span>Frame terfavorit</span>
+                            </div>
+                            <div
+                              className="admin-visitor-stat-value"
+                              style={{
+                                fontSize: topFrame ? 20 : 28,
+                                lineHeight: 1.25,
+                                wordBreak: "break-word",
+                              }}
+                            >
+                              {topFrame ? topFrame.name : "—"}
+                            </div>
+                            <div className="admin-visitor-stat-sub tabular-nums">
+                              {topFrame && periodTotal > 0
+                                ? `${Number(
+                                    topFrame[periodKey] || 0
+                                  ).toLocaleString("id-ID")}× (${Math.round(
+                                    (Number(topFrame[periodKey] || 0) /
+                                      periodTotal) *
+                                      100
+                                  )}%)`
+                                : "Belum ada data"}
+                            </div>
+                          </div>
+
+                          <div className="admin-visitor-stat-card">
+                            <div className="admin-visitor-stat-label">
+                              <span>Frame terpakai</span>
+                            </div>
+                            <div className="admin-visitor-stat-value tabular-nums">
+                              {frameStats
+                                ? `${usedFrameCount} / ${
+                                    frameStats.activeFrameCount ??
+                                    layouts.length
+                                  }`
+                                : "—"}
+                            </div>
+                            <div className="admin-visitor-stat-sub">
+                              Dari total frame aktif saat ini
+                            </div>
+                          </div>
+                        </div>
+
+                        {sortedFrames.length === 0 ? (
+                          <div className="admin-frame-stat-empty">
+                            Belum ada frame yang terdaftar.
+                          </div>
+                        ) : (
+                          <div className="admin-frame-stats-list">
+                            {sortedFrames.map((item, idx) => {
+                              const count = Number(item[periodKey] || 0);
+                              const sharePct =
+                                periodTotal > 0
+                                  ? Math.round((count / periodTotal) * 100)
+                                  : 0;
+                              const barPct =
+                                maxCount > 0
+                                  ? Math.max(
+                                      count > 0 ? 4 : 0,
+                                      Math.round((count / maxCount) * 100)
+                                    )
+                                  : 0;
+                              const isTop = idx === 0 && count > 0;
+                              const metaParts = [];
+                              if (item.paperSize) metaParts.push(item.paperSize);
+                              if (item.requiredShots) {
+                                metaParts.push(`${item.requiredShots} foto`);
+                              }
+                              metaParts.push(formatLastUsed(item.lastUsedAt));
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  className={`admin-frame-stat-row ${
+                                    isTop ? "is-top" : ""
+                                  }`}
+                                >
+                                  <div className="admin-frame-stat-head">
+                                    <div className="admin-frame-stat-title-wrap">
+                                      <span
+                                        className={`admin-frame-stat-rank tabular-nums ${
+                                          isTop ? "is-top" : ""
+                                        }`}
+                                      >
+                                        #{idx + 1}
+                                      </span>
+                                      <div style={{ minWidth: 0 }}>
+                                        <div className="admin-frame-stat-name">
+                                          <span>{item.name}</span>
+                                          {item.deleted && (
+                                            <span className="admin-frame-stat-deleted">
+                                              Dihapus
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="admin-frame-stat-meta">
+                                          {metaParts.join(" · ")}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    <div className="admin-frame-stat-numbers tabular-nums">
+                                      <span className="admin-frame-stat-count">
+                                        {count.toLocaleString("id-ID")}×
+                                      </span>
+                                      <span className="admin-frame-stat-pct">
+                                        {sharePct}%
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    className="admin-frame-stat-bar-track"
+                                    aria-hidden="true"
+                                  >
+                                    <div
+                                      className={`admin-frame-stat-bar-fill ${
+                                        isTop ? "is-top" : ""
+                                      }`}
+                                      style={{ width: `${barPct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+
+                {/* ==================================================== */}
+                {/* TAB 6: SETTINGS (LOGO & NAMA PHOTOBOX)               */}
                 {/* ==================================================== */}
                 {activeTab === "settings" && (
                   <>
@@ -4553,6 +5525,73 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
       )}
 
       {/* ============================================================ */}
+      {/* MODAL KONFIRMASI RESET STATISTIK FRAME                       */}
+      {/* ============================================================ */}
+      {resetFrameStatsConfirm && (
+        <div
+          className="admin-modal-backdrop"
+          onClick={() =>
+            !resettingFrameStats && setResetFrameStatsConfirm(false)
+          }
+        >
+          <div
+            className="admin-modal"
+            style={{ maxWidth: 440 }}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reset Statistik Frame"
+          >
+            <div className="admin-modal-head">
+              <div>
+                <h2 className="admin-panel-title">Reset Statistik Frame</h2>
+                <p className="admin-panel-desc">
+                  Hapus seluruh riwayat jumlah penggunaan frame.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="admin-btn-icon"
+                disabled={resettingFrameStats}
+                onClick={() => setResetFrameStatsConfirm(false)}
+                aria-label="Tutup dialog"
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+            <div className="admin-modal-body">
+              <p style={{ margin: 0, fontSize: 14, color: "#C7CEE0" }}>
+                Semua hitungan penggunaan frame (hari ini, bulan ini, dan total)
+                akan dikembalikan ke 0. Desain frame tidak akan terhapus.
+                Lanjutkan?
+              </p>
+            </div>
+            <div className="admin-modal-foot">
+              <button
+                type="button"
+                className="admin-btn-secondary"
+                disabled={resettingFrameStats}
+                onClick={() => setResetFrameStatsConfirm(false)}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                className="admin-btn-primary"
+                disabled={resettingFrameStats}
+                onClick={handleResetFrameStats}
+              >
+                <IconRotateCcw size={15} />
+                <span>
+                  {resettingFrameStats ? "Mereset…" : "Reset Statistik"}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
       {/* MODAL KONFIRMASI IMPOR PRESET JSON (TIMPA / DUPLIKAT)        */}
       {/* ============================================================ */}
       {importModal && (
@@ -4832,6 +5871,173 @@ export default function AdminPanel({ token, onClose, onSettingsChange }) {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal Buat Grup Frame Baru */}
+      {createGroupModal && (
+        <div
+          className="admin-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-group-modal-title"
+          onClick={() => {
+            if (!createGroupModal.saving) setCreateGroupModal(null);
+          }}
+        >
+          <form
+            className="admin-modal"
+            style={{ maxWidth: 460 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSubmitCreateGroup}
+          >
+            <div className="admin-modal-head">
+              <div>
+                <h2
+                  id="create-group-modal-title"
+                  className="admin-modal-title"
+                >
+                  Buat Grup Frame Baru
+                </h2>
+                <p className="admin-panel-desc" style={{ marginTop: 4 }}>
+                  Kelompokkan frame agar tamu mudah memilih jumlah atau gaya
+                  foto.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="admin-btn-icon"
+                disabled={createGroupModal.saving}
+                onClick={() => setCreateGroupModal(null)}
+                aria-label="Tutup dialog"
+              >
+                <IconClose size={16} />
+              </button>
+            </div>
+
+            <div
+              className="admin-modal-body"
+              style={{ display: "flex", flexDirection: "column", gap: 14 }}
+            >
+              <div className="admin-field">
+                <label htmlFor="new-group-name" className="admin-label">
+                  Nama Grup
+                </label>
+                <input
+                  id="new-group-name"
+                  className="admin-input"
+                  maxLength={80}
+                  autoFocus
+                  required
+                  placeholder="Misal: 2 Foto, 3 Foto, 4 Foto, Wedding"
+                  value={createGroupModal.name}
+                  onChange={(e) =>
+                    setCreateGroupModal((prev) =>
+                      prev ? { ...prev, name: e.target.value } : prev
+                    )
+                  }
+                />
+              </div>
+
+              <div className="admin-field">
+                <label htmlFor="new-group-desc" className="admin-label">
+                  Deskripsi Singkat (opsional)
+                </label>
+                <input
+                  id="new-group-desc"
+                  className="admin-input"
+                  maxLength={160}
+                  placeholder="Misal: Pilihan strip 3 pose vertikal"
+                  value={createGroupModal.description}
+                  onChange={(e) =>
+                    setCreateGroupModal((prev) =>
+                      prev ? { ...prev, description: e.target.value } : prev
+                    )
+                  }
+                />
+              </div>
+
+              <div className="admin-field">
+                <span className="admin-label">Thumbnail Kartu (opsional)</span>
+                <div
+                  className="admin-group-thumb-stage"
+                  style={{ borderRadius: 10, border: "1px solid #262C3F" }}
+                >
+                  {createGroupModal.thumbnailUrl ? (
+                    <img
+                      src={createGroupModal.thumbnailUrl}
+                      alt="Pratinjau thumbnail grup"
+                      referrerPolicy="no-referrer"
+                      className="admin-group-thumb-img"
+                    />
+                  ) : (
+                    <div className="admin-group-thumb-empty">
+                      <IconImagePlus size={20} />
+                      <span>
+                        Jika kosong, kartu otomatis memakai pratinjau frame
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <label
+                    className="admin-btn-secondary admin-btn-sm"
+                    style={{ flex: 1 }}
+                  >
+                    <IconImagePlus size={14} />
+                    <span>
+                      {createGroupModal.thumbnailUrl
+                        ? "Ganti Thumbnail"
+                        : "Unggah Thumbnail"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      style={{ display: "none" }}
+                      onChange={handleCreateGroupThumbUpload}
+                    />
+                  </label>
+                  {createGroupModal.thumbnailUrl && (
+                    <button
+                      type="button"
+                      className="admin-btn-danger admin-btn-sm"
+                      onClick={() =>
+                        setCreateGroupModal((prev) =>
+                          prev ? { ...prev, thumbnailUrl: null } : prev
+                        )
+                      }
+                    >
+                      <IconTrash size={14} />
+                      <span>Hapus</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="admin-modal-foot">
+              <button
+                type="button"
+                className="admin-btn-secondary"
+                disabled={createGroupModal.saving}
+                onClick={() => setCreateGroupModal(null)}
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="admin-btn-primary"
+                disabled={
+                  createGroupModal.saving || !createGroupModal.name.trim()
+                }
+              >
+                <IconCheck size={15} />
+                <span>
+                  {createGroupModal.saving ? "Menyimpan…" : "Simpan Grup"}
+                </span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

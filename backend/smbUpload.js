@@ -456,6 +456,105 @@ export async function uploadPhoto(buffer, remoteFilePath, createShare = false, s
   return results;
 }
 
+/**
+ * Hapus satu file foto dari disk lokal fail-safe dengan verifikasi confinement direktori.
+ */
+export async function deleteFromLocalDisk(remoteFilePath) {
+  const dataDir = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), "data"));
+  let cleanRel = (remoteFilePath || "").replace(/^\/+/, "");
+  if (cleanRel.toUpperCase().startsWith("PHOTOBOX/")) {
+    cleanRel = cleanRel.substring("PHOTOBOX/".length);
+  }
+  const targetPath = path.resolve(dataDir, cleanRel);
+  if (!targetPath.startsWith(dataDir + path.sep)) {
+    throw new Error("Path penghapusan tidak valid");
+  }
+  try {
+    await fs.unlink(targetPath);
+    logInfo("VolumeStorage", "Deleted photo from local volume", { targetPath });
+    return true;
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return true;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Hapus satu file foto dari Nextcloud via WebDAV DELETE.
+ */
+export async function deleteFromNextcloud(remoteFilePath) {
+  const nextcloudUrl = process.env.NEXTCLOUD_URL;
+  const username = process.env.NEXTCLOUD_USERNAME;
+  const password = process.env.NEXTCLOUD_APP_PASSWORD;
+  const baseFolder = process.env.NEXTCLOUD_UPLOAD_FOLDER || "";
+
+  if (!nextcloudUrl || !username || !password || !remoteFilePath) {
+    return { success: false };
+  }
+
+  const startMs = Date.now();
+  const baseUrl = nextcloudUrl.replace(/\/+$/, "");
+  const authHeader = "Basic " + Buffer.from(`${username}:${password}`).toString("base64");
+  const fullPath = resolveFullPath(baseFolder, remoteFilePath);
+  const deleteUrl = `${baseUrl}/remote.php/dav/files/${encodeURIComponent(username)}/${encodeWebDavPath(fullPath)}`;
+
+  const res = await fetch(deleteUrl, {
+    method: "DELETE",
+    headers: { Authorization: authHeader },
+  });
+
+  if (res.ok || res.status === 204 || res.status === 404) {
+    logInfo("Nextcloud", "WebDAV DELETE succeeded", {
+      status: res.status,
+      fullPath,
+      durationMs: Date.now() - startMs,
+    });
+    return { success: true, fullPath };
+  }
+
+  const errorBody = await res.text().catch(() => "");
+  logWarn("Nextcloud", "WebDAV DELETE failed", {
+    status: res.status,
+    fullPath,
+    durationMs: Date.now() - startMs,
+    responsePreview: errorBody.slice(0, 200),
+  });
+  throw new Error(`Nextcloud WebDAV DELETE status ${res.status}`);
+}
+
+/**
+ * Hapus satu file foto dari penyimpanan lokal & Nextcloud secara bersamaan.
+ */
+export async function deletePhoto(remoteFilePath) {
+  const results = {
+    local: false,
+    nextcloud: false,
+    nextcloudError: null,
+  };
+
+  try {
+    results.local = await deleteFromLocalDisk(remoteFilePath);
+  } catch (err) {
+    logWarn("VolumeStorage", "Failed deleting local photo", {
+      remoteFilePath,
+      error: err?.message,
+    });
+  }
+
+  if (process.env.NEXTCLOUD_URL) {
+    try {
+      const ncRes = await deleteFromNextcloud(remoteFilePath);
+      results.nextcloud = Boolean(ncRes?.success);
+    } catch (err) {
+      results.nextcloudError = err?.message || "Gagal menghapus dari Nextcloud";
+    }
+  }
+
+  return results;
+}
+
 // Alias untuk kompatibilitas ke belakang
 export const uploadToSmb = uploadPhoto;
 

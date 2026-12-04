@@ -4,6 +4,7 @@ import express from "express";
 import path from "path";
 import {
   uploadPhoto,
+  deletePhoto,
   checkNextcloudConnection,
   getSessionPaths,
   prepareNextcloudSession,
@@ -13,6 +14,8 @@ import {
 import {
   getLayouts,
   saveLayouts,
+  getFrameGroups,
+  saveFrameGroups,
   getBackgrounds,
   saveBackgrounds,
   getStickers,
@@ -28,6 +31,12 @@ import {
   recordVisitorLeave,
   getVisitorStats,
 } from "./backend/visitorStats.js";
+import {
+  isValidFrameId,
+  recordFrameUsage,
+  getFrameStats,
+  resetFrameStats,
+} from "./backend/frameStats.js";
 import {
   httpLoggerMiddleware,
   logVerbose,
@@ -67,17 +76,30 @@ async function startServer() {
 
   // Server-side registry for pre-created Nextcloud sessions (opaque token -> sessionInfo)
   const SESSION_TOKEN_REGEX = /^[a-f0-9]{32}$/;
-  const PREPARED_SESSION_TTL_MS = 15 * 60 * 1000;
+  const PHOTO_ID_REGEX = /^[a-zA-Z0-9_-]{4,48}$/;
+  const DATA_URL_IMAGE_REGEX = /^data:image\/(?:jpeg|jpg|png|webp);base64,/i;
+  const PREPARED_SESSION_TTL_MS = 30 * 60 * 1000;
   const MAX_PREPARED_SESSIONS = 500;
-  const preparedSessions = new Map<
-    string,
-    { sessionInfo: ReturnType<typeof getSessionPaths>; shareUrl: string | null; createdAt: number }
-  >();
+  const MAX_PHOTOS_PER_SESSION = 60;
+  const MAX_SINGLE_PHOTO_BYTES = 20 * 1024 * 1024;
+
+  interface PreparedSessionEntry {
+    sessionInfo: ReturnType<typeof getSessionPaths>;
+    shareUrl: string | null;
+    createdAt: number;
+    lastActivityAt: number;
+    nextOriginalIndex: number;
+    photos: Map<string, { relativePath: string; index: number }>;
+    deletedPhotoIds: Set<string>;
+    frameUsageRecorded: boolean;
+  }
+
+  const preparedSessions = new Map<string, PreparedSessionEntry>();
 
   function prunePreparedSessions() {
     const now = Date.now();
     for (const [token, entry] of preparedSessions.entries()) {
-      if (now - entry.createdAt > PREPARED_SESSION_TTL_MS) {
+      if (now - entry.lastActivityAt > PREPARED_SESSION_TTL_MS) {
         preparedSessions.delete(token);
       }
     }
@@ -97,14 +119,20 @@ async function startServer() {
       const sessionInfo = getSessionPaths(new Date(), settings?.boothName);
       const prepared = await prepareNextcloudSession(sessionInfo);
       const sessionToken = crypto.randomBytes(16).toString("hex");
+      const now = Date.now();
 
       preparedSessions.set(sessionToken, {
         sessionInfo,
         shareUrl: prepared.shareUrl || null,
-        createdAt: Date.now(),
+        createdAt: now,
+        lastActivityAt: now,
+        nextOriginalIndex: 1,
+        photos: new Map(),
+        deletedPhotoIds: new Set(),
+        frameUsageRecorded: false,
       });
 
-      logInfo("Upload", "Prepared Nextcloud session before composite", {
+      logInfo("Upload", "Prepared Nextcloud session", {
         reqId,
         sessionName: sessionInfo.sessionName,
         hasShareUrl: Boolean(prepared.shareUrl),
@@ -126,46 +154,191 @@ async function startServer() {
     }
   });
 
+  app.post("/api/session/photo", async (req, res) => {
+    const reqId = (req as any).reqId;
+    const { sessionToken, photoId, photoDataUrl } = req.body || {};
+
+    if (typeof sessionToken !== "string" || !SESSION_TOKEN_REGEX.test(sessionToken)) {
+      return res.status(400).json({ error: "sessionToken tidak valid" });
+    }
+    if (typeof photoId !== "string" || !PHOTO_ID_REGEX.test(photoId)) {
+      return res.status(400).json({ error: "photoId tidak valid" });
+    }
+    if (typeof photoDataUrl !== "string" || !DATA_URL_IMAGE_REGEX.test(photoDataUrl)) {
+      return res.status(400).json({ error: "Format photoDataUrl tidak valid" });
+    }
+
+    prunePreparedSessions();
+    const entry = preparedSessions.get(sessionToken);
+    if (!entry) {
+      return res.status(404).json({ error: "Sesi upload tidak ditemukan atau sudah kedaluwarsa" });
+    }
+
+    const buf = dataUrlToBuffer(photoDataUrl);
+    if (!buf.length || buf.length > MAX_SINGLE_PHOTO_BYTES) {
+      return res.status(400).json({ error: "Ukuran foto tidak valid (maksimal 20 MB)" });
+    }
+
+    if (entry.deletedPhotoIds.has(photoId)) {
+      return res.json({ uploaded: false, deleted: true, photoId });
+    }
+
+    const existing = entry.photos.get(photoId);
+    if (!existing && entry.photos.size >= MAX_PHOTOS_PER_SESSION) {
+      return res.status(400).json({ error: "Batas maksimal foto per sesi tercapai" });
+    }
+
+    const assignedIndex = existing ? existing.index : entry.nextOriginalIndex++;
+    const relativePath = existing
+      ? existing.relativePath
+      : entry.sessionInfo.getOriginalRelativePath(assignedIndex);
+    entry.lastActivityAt = Date.now();
+
+    try {
+      const result = await uploadPhoto(buf, relativePath, false);
+      if (entry.deletedPhotoIds.has(photoId)) {
+        await deletePhoto(relativePath).catch(() => {});
+        return res.json({ uploaded: false, deleted: true, photoId });
+      }
+      entry.photos.set(photoId, { relativePath, index: assignedIndex });
+      entry.lastActivityAt = Date.now();
+
+      logInfo("Upload", "Uploaded single session photo eagerly", {
+        reqId,
+        sessionName: entry.sessionInfo.sessionName,
+        photoId,
+        index: assignedIndex,
+        local: result.local,
+        nextcloud: result.nextcloud,
+      });
+
+      return res.json({
+        uploaded: true,
+        photoId,
+        index: assignedIndex,
+        local: result.local,
+        nextcloud: result.nextcloud,
+      });
+    } catch (err: any) {
+      logWarn("Upload", "Single session photo upload failed", {
+        reqId,
+        sessionName: entry.sessionInfo.sessionName,
+        photoId,
+        error: err?.message,
+      });
+      return res.status(502).json({
+        error: "Gagal mengunggah foto sesi",
+      });
+    }
+  });
+
+  app.delete("/api/session/photo", async (req, res) => {
+    const reqId = (req as any).reqId;
+    const { sessionToken, photoId } = req.body || {};
+
+    if (typeof sessionToken !== "string" || !SESSION_TOKEN_REGEX.test(sessionToken)) {
+      return res.status(400).json({ error: "sessionToken tidak valid" });
+    }
+    if (typeof photoId !== "string" || !PHOTO_ID_REGEX.test(photoId)) {
+      return res.status(400).json({ error: "photoId tidak valid" });
+    }
+
+    prunePreparedSessions();
+    const entry = preparedSessions.get(sessionToken);
+    if (!entry) {
+      return res.json({ deleted: true, photoId, existed: false });
+    }
+
+    entry.deletedPhotoIds.add(photoId);
+    const record = entry.photos.get(photoId);
+    entry.lastActivityAt = Date.now();
+    if (!record) {
+      return res.json({ deleted: true, photoId, existed: false });
+    }
+
+    entry.photos.delete(photoId);
+
+    try {
+      const result = await deletePhoto(record.relativePath);
+      logInfo("Upload", "Deleted session photo", {
+        reqId,
+        sessionName: entry.sessionInfo.sessionName,
+        photoId,
+        index: record.index,
+        local: result.local,
+        nextcloud: result.nextcloud,
+      });
+      return res.json({
+        deleted: true,
+        photoId,
+        existed: true,
+        local: result.local,
+        nextcloud: result.nextcloud,
+      });
+    } catch (err: any) {
+      logWarn("Upload", "Single session photo delete failed", {
+        reqId,
+        sessionName: entry.sessionInfo.sessionName,
+        photoId,
+        error: err?.message,
+      });
+      return res.status(502).json({
+        error: "Gagal menghapus foto sesi",
+      });
+    }
+  });
+
   app.post("/api/upload", async (req, res) => {
     const reqId = (req as any).reqId;
-    const { finalImage, originalPhotos = [], sessionToken } = req.body || {};
+    const { finalImage, originalPhotos = [], sessionToken, layoutId } = req.body || {};
 
-    if (!finalImage) {
-      logWarn("Upload", "Rejected upload: missing finalImage", { reqId });
-      return res.status(400).json({ error: "finalImage wajib diisi" });
+    if (typeof finalImage !== "string" || !DATA_URL_IMAGE_REGEX.test(finalImage)) {
+      logWarn("Upload", "Rejected upload: missing or invalid finalImage", { reqId });
+      return res.status(400).json({ error: "finalImage wajib berupa gambar valid" });
     }
 
     const startMs = Date.now();
     prunePreparedSessions();
 
-    let sessionInfo: ReturnType<typeof getSessionPaths>;
+    let sessionInfo: ReturnType<typeof getSessionPaths> | null = null;
     let preparedShareUrl: string | null = null;
+    let activeEntry: PreparedSessionEntry | null = null;
 
     if (typeof sessionToken === "string" && SESSION_TOKEN_REGEX.test(sessionToken)) {
       const entry = preparedSessions.get(sessionToken);
       if (entry) {
+        activeEntry = entry;
         sessionInfo = entry.sessionInfo;
         preparedShareUrl = entry.shareUrl;
-        preparedSessions.delete(sessionToken);
-      } else {
-        const settings = await getSettings().catch(() => ({ boothName: "Photobox" }));
-        sessionInfo = getSessionPaths(new Date(), settings?.boothName);
+        entry.lastActivityAt = Date.now();
       }
-    } else {
-      // Kategorisasikan path berdasarkan hierarki: PHOTOBOX/YYYY/MM/DDMMYY/[boothName]_DDMMYY_HHMMSS
+    }
+
+    if (!sessionInfo) {
       const settings = await getSettings().catch(() => ({ boothName: "Photobox" }));
       sessionInfo = getSessionPaths(new Date(), settings?.boothName);
     }
 
     const finalBuf = dataUrlToBuffer(finalImage);
+    if (!finalBuf.length || finalBuf.length > MAX_SINGLE_PHOTO_BYTES * 2) {
+      return res.status(400).json({ error: "Ukuran gambar final tidak valid" });
+    }
 
-    logInfo("Upload", "Starting session upload", {
+    const validFallbackOriginals = Array.isArray(originalPhotos)
+      ? originalPhotos
+          .filter((p: unknown): p is string => typeof p === "string" && DATA_URL_IMAGE_REGEX.test(p))
+          .slice(0, MAX_PHOTOS_PER_SESSION)
+      : [];
+    const preUploadedCount = activeEntry ? activeEntry.photos.size : 0;
+
+    logInfo("Upload", "Starting session final upload", {
       reqId,
       sessionName: sessionInfo.sessionName,
       sessionDir: sessionInfo.sessionDir,
-      reusedPreparedSession: Boolean(preparedShareUrl),
+      reusedPreparedSession: Boolean(activeEntry),
       finalKB: Math.round(finalBuf.length / 1024),
-      originalCount: originalPhotos.length,
+      preUploadedOriginals: preUploadedCount,
+      fallbackOriginals: validFallbackOriginals.length,
     });
 
     try {
@@ -176,35 +349,64 @@ async function startServer() {
         sessionInfo.sessionDir
       );
       const resolvedShareUrl = preparedShareUrl || finalUploadResult.shareUrl || null;
+      if (activeEntry && resolvedShareUrl && !activeEntry.shareUrl) {
+        activeEntry.shareUrl = resolvedShareUrl;
+      }
 
-      if (originalPhotos.length > 0) {
-        logVerbose("Upload", "Dispatching background uploads for original photos", {
+      if (validFallbackOriginals.length > 0) {
+        const startIdx = activeEntry ? activeEntry.nextOriginalIndex : 1;
+        if (activeEntry) {
+          activeEntry.nextOriginalIndex += validFallbackOriginals.length;
+        }
+        logVerbose("Upload", "Dispatching fallback background uploads for remaining originals", {
           reqId,
-          count: originalPhotos.length,
+          count: validFallbackOriginals.length,
           sessionDir: sessionInfo.sessionDir,
         });
         Promise.all(
-          originalPhotos.map((photo: string, i: number) =>
+          validFallbackOriginals.map((photo: string, i: number) =>
             uploadPhoto(
               dataUrlToBuffer(photo),
-              sessionInfo.getOriginalRelativePath(i + 1),
+              sessionInfo!.getOriginalRelativePath(startIdx + i),
               false
             )
           )
         )
           .then(() =>
-            logVerbose("Upload", "All original photos uploaded", {
+            logVerbose("Upload", "All fallback original photos uploaded", {
               reqId,
-              count: originalPhotos.length,
-              sessionName: sessionInfo.sessionName,
+              count: validFallbackOriginals.length,
+              sessionName: sessionInfo!.sessionName,
             })
           )
           .catch((err: any) =>
-            logWarn("Upload", "Failed uploading one or more original photos", {
+            logWarn("Upload", "Failed uploading one or more fallback original photos", {
               reqId,
               error: err?.message,
             })
           );
+      }
+
+      if (isValidFrameId(layoutId) && !activeEntry?.frameUsageRecorded) {
+        try {
+          const allLayouts = await getLayouts();
+          const matchedLayout = Array.isArray(allLayouts)
+            ? allLayouts.find((item: any) => item && item.id === layoutId)
+            : null;
+          if (matchedLayout) {
+            if (activeEntry) activeEntry.frameUsageRecorded = true;
+            await recordFrameUsage({
+              layoutId: matchedLayout.id,
+              layoutName: matchedLayout.name,
+            });
+          }
+        } catch (statsErr: any) {
+          logWarn("FrameStats", "Failed recording frame usage", {
+            reqId,
+            layoutId,
+            error: statsErr?.message,
+          });
+        }
       }
 
       logInfo("Upload", "Session upload completed", {
@@ -222,7 +424,7 @@ async function startServer() {
         sessionDir: sessionInfo.sessionDir,
         storage: { ...finalUploadResult, shareUrl: resolvedShareUrl },
         shareUrl: resolvedShareUrl,
-        totalPhotos: 1 + originalPhotos.length,
+        totalPhotos: 1 + preUploadedCount + validFallbackOriginals.length,
       });
     } catch (err: any) {
       logError("Upload", "Session upload failed", {
@@ -241,6 +443,14 @@ async function startServer() {
   app.get("/api/layouts", async (_req, res) => {
     try {
       res.json(await getLayouts());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get("/api/frame-groups", async (_req, res) => {
+    try {
+      res.json(await getFrameGroups());
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -329,6 +539,30 @@ async function startServer() {
     }
   });
 
+  app.get("/api/admin/frame-stats", requireAdminAuth, async (_req, res) => {
+    try {
+      const layouts = await getLayouts().catch(() => []);
+      const stats = await getFrameStats(layouts);
+      res.json(stats);
+    } catch (err: any) {
+      logError("Admin", "Failed loading frame usage stats", { error: err?.message });
+      res.status(500).json({ error: "Gagal memuat statistik penggunaan frame" });
+    }
+  });
+
+  app.delete("/api/admin/frame-stats", requireAdminAuth, async (_req, res) => {
+    try {
+      await resetFrameStats();
+      const layouts = await getLayouts().catch(() => []);
+      const stats = await getFrameStats(layouts);
+      logInfo("Admin", "Reset frame usage stats");
+      res.json({ reset: true, stats });
+    } catch (err: any) {
+      logError("Admin", "Failed resetting frame usage stats", { error: err?.message });
+      res.status(500).json({ error: "Gagal mengatur ulang statistik frame" });
+    }
+  });
+
   app.post("/api/admin/storage/ping", requireAdminAuth, async (_req, res) => {
     try {
       const result = await pingNextcloud();
@@ -396,6 +630,17 @@ async function startServer() {
     await saveLayouts(layouts);
     logInfo("Admin", "Saved layouts", { count: layouts.length });
     res.json({ saved: true });
+  });
+
+  app.put("/api/admin/frame-groups", requireAdminAuth, async (req, res) => {
+    const groups = req.body;
+    if (!Array.isArray(groups)) {
+      logWarn("Admin", "PUT /api/admin/frame-groups invalid body type");
+      return res.status(400).json({ error: "Body harus berupa array grup frame" });
+    }
+    const saved = await saveFrameGroups(groups);
+    logInfo("Admin", "Saved frame groups", { count: saved.length });
+    res.json({ saved: true, frameGroups: saved });
   });
 
   app.put("/api/admin/backgrounds", requireAdminAuth, async (req, res) => {

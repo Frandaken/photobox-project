@@ -26,6 +26,8 @@ export default function DigitalCopy({
   chosenPhotos,
   stickers,
   allOriginalPhotos,
+  rawPhotoItems,
+  sessionUploader,
   boothName = "Photobox",
   kioskMode = false,
   onDone,
@@ -42,6 +44,12 @@ export default function DigitalCopy({
   const [errorMsg, setErrorMsg] = useState(null);
 
   const preparedTokenRef = useRef(null);
+  const rawPhotoItemsRef = useRef(rawPhotoItems);
+  rawPhotoItemsRef.current = rawPhotoItems;
+  const allOriginalPhotosRef = useRef(allOriginalPhotos);
+  allOriginalPhotosRef.current = allOriginalPhotos;
+  const layoutIdRef = useRef(layout?.id || null);
+  layoutIdRef.current = layout?.id || null;
 
   useEffect(() => {
     let cancelled = false;
@@ -52,7 +60,18 @@ export default function DigitalCopy({
       preparedTokenRef.current = null;
 
       let preShareUrl = null;
-      if (layoutHasQrCode(layout)) {
+      if (sessionUploader) {
+        const prepData = await sessionUploader.ensurePrepared();
+        if (prepData?.sessionToken) {
+          preparedTokenRef.current = prepData.sessionToken;
+        }
+        if (prepData?.shareUrl) {
+          preShareUrl = prepData.shareUrl;
+        }
+        if (!cancelled && prepData?.sessionName) {
+          setSessionName(prepData.sessionName);
+        }
+      } else if (layoutHasQrCode(layout)) {
         try {
           const prepRes = await fetch(PREPARE_ENDPOINT, {
             method: "POST",
@@ -107,7 +126,7 @@ export default function DigitalCopy({
     return () => {
       cancelled = true;
     };
-  }, [layout, background, chosenPhotos, stickers, boothName]);
+  }, [layout, background, chosenPhotos, stickers, boothName, sessionUploader]);
 
   useEffect(() => {
     if (status !== "uploading" || !finalDataUrl) return;
@@ -115,10 +134,27 @@ export default function DigitalCopy({
     let cancelled = false;
     async function tryUpload() {
       const startMs = Date.now();
-      log.info("Uploading session to backend", {
+
+      if (sessionUploader) {
+        await sessionUploader.waitForPendingUploads(8000);
+        if (cancelled) return;
+      }
+
+      const activeItems =
+        rawPhotoItemsRef.current || allOriginalPhotosRef.current || [];
+      const fallbackOriginals = sessionUploader
+        ? sessionUploader.getFallbackOriginals(activeItems)
+        : allOriginalPhotosRef.current || [];
+      const token =
+        preparedTokenRef.current ||
+        sessionUploader?.getPreparedInfo?.()?.sessionToken ||
+        null;
+
+      log.info("Uploading final session image to backend", {
         endpoint: UPLOAD_ENDPOINT,
         finalKB: Math.round((finalDataUrl.length * 0.75) / 1024),
-        originalPhotos: allOriginalPhotos?.length || 0,
+        fallbackOriginals: fallbackOriginals.length,
+        hasSessionToken: Boolean(token),
       });
       try {
         const res = await fetch(UPLOAD_ENDPOINT, {
@@ -126,10 +162,9 @@ export default function DigitalCopy({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             finalImage: finalDataUrl,
-            originalPhotos: allOriginalPhotos,
-            ...(preparedTokenRef.current
-              ? { sessionToken: preparedTokenRef.current }
-              : {}),
+            originalPhotos: fallbackOriginals,
+            ...(token ? { sessionToken: token } : {}),
+            ...(layoutIdRef.current ? { layoutId: layoutIdRef.current } : {}),
           }),
         });
 
@@ -138,6 +173,7 @@ export default function DigitalCopy({
         const text = await res.text();
         const data = text.trim() ? JSON.parse(text) : null;
         if (!data?.saved) throw new Error("Respons server tidak valid");
+        sessionUploader?.markFinalUploaded?.();
 
         log.info("Session upload succeeded", {
           sessionName: data.sessionName,
@@ -181,7 +217,7 @@ export default function DigitalCopy({
     return () => {
       cancelled = true;
     };
-  }, [status, finalDataUrl, allOriginalPhotos]);
+  }, [status, finalDataUrl, sessionUploader]);
 
   const handleCopyLink = () => {
     if (!shareUrl) return;
